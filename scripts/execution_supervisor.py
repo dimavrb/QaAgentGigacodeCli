@@ -22,6 +22,7 @@ import agent_trace
 import failure_journal
 import process_control
 import task_exchange as exchange
+import execution_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 CHILDREN = {}
@@ -366,6 +367,7 @@ def prepare_attempt(path, sid, step):
         if Path(assignment['result_path']).exists():
             raise ValueError('Result path already exists; refusing to overwrite evidence')
         attempt = dict(token=secrets.token_hex(16), index=index, request_id=assignment['request_id'],
+                       segment_id='resume-' + str(state['resume_count']) if state.get('resume_count') else 'initial',
                        assignment=assignment, status='preparing', run_dir=str(run_dir.resolve()),
                        worker_identity=None, child_identity=None, heartbeat_at=None, category=None)
         if assignment.get('review_target') and step.get('gateway_policy'):
@@ -410,6 +412,7 @@ def prepare_attempt(path, sid, step):
         target.update(status='starting', launch_intent_at=time.time(), attempt_id=handoff['trace_context']['attempt_id'])
         note(value, 'launch_intent', sid)
     update(path, starting)
+    execution_metrics.save_run_meta(path)
     try:
         child = subprocess.Popen([sys.executable, str(ROOT / 'scripts/execution_worker.py'), '--state', str(Path(path).resolve()),
                                   '--step-id', sid, '--attempt-token', attempt['token']], start_new_session=True,
@@ -424,8 +427,20 @@ def prepare_attempt(path, sid, step):
 
 def handle_failure(path, sid, step, attempt):
     state = read(path)
-    registry_failure(state, attempt, 'Managed attempt failed: ' + str(attempt.get('category')))
-    record_failure(path, sid, attempt)
+    import tool_telemetry
+    directory = Path(attempt['run_dir'])
+    if not (directory / 'metrics.json').exists():
+        started = attempt.get('launch_intent_at')
+        finished = attempt.get('finished_epoch', time.time())
+        execution_metrics.finish(directory, backend=state['plan']['adapter'].get('backend', state['plan']['adapter']['kind']),
+            exit_code=attempt.get('exit_code'), category=attempt.get('category'),
+            duration_seconds=max(0, finished-started) if started is not None else None,
+            correlation=dict(attempt_id=attempt.get('attempt_id'), request_id=attempt['request_id'], step_id=sid),
+            started_epoch=started, finished_epoch=finished, segment_id=attempt.get('segment_id', 'unknown'))
+    context = tool_telemetry.failure_context(Path(attempt['run_dir']) / 'tool-events.jsonl', attempt.get('attempt_id'))
+    diagnostic = 'Managed attempt failed: ' + str(attempt.get('error') or attempt.get('category')) + ' [' + tool_telemetry.describe(context) + ']'
+    registry_failure(state, attempt, diagnostic)
+    record_failure(path, sid, dict(attempt, error=diagnostic, failure_context=context))
     if uncertain_actions(path, sid):
         status = 'needs_reconciliation'
     elif not safe_group_gone(attempt):
@@ -439,9 +454,14 @@ def handle_failure(path, sid, step, attempt):
     def save(value):
         row = value['steps'][sid]
         row.update(status=status, retry_at=time.time() + step['retry_backoff_seconds'] * 2 ** (len(row['attempts']) - 1))
+        row['attempts'][-1]['failure_context'] = context
+        row['attempts'][-1]['error'] = diagnostic
+        row['attempts'][-1]['metrics_path'] = str(directory / 'metrics.json')
+        value['reason'] = diagnostic
         value['status'] = status
         note(value, 'attempt_failure_processed', sid, category=attempt.get('category'), next_status=status)
     update(path, save)
+    execution_metrics.save_run_meta(path)
 
 
 def record_failure(path, sid, attempt):
@@ -453,6 +473,7 @@ def record_failure(path, sid, attempt):
     if not snapshot.exists():
         exchange.atomic_write(snapshot, dict(task_id=state['task_id'], request_id=attempt['request_id'],
             attempt_token=attempt['token'], category=attempt.get('category'), exit_code=attempt.get('exit_code'),
+            error=attempt.get('error'), failure_context=attempt.get('failure_context'),
             failure_signature=attempt.get('failure_signature')))
     journal = Path(state['plan']['failure_journal'])
     records = failure_journal.read_journal(journal)[0] if journal.exists() else []
@@ -681,6 +702,7 @@ def cancel(path, reason, user_stop=True):
                     row['attempts'][-1].update(status='abandoned', category='cancelled', finished_epoch=time.time())
         note(value, 'cancellation_processed', stopped=stopped)
     update(path, finish)
+    execution_metrics.save_run_meta(path)
     return read(path)
 
 
@@ -705,7 +727,7 @@ def resume(path, decision):
         if not preserved and len(row['attempts']) >= step['max_attempts']:
             raise ValueError('Attempt budget exhausted; create a new authorized plan')
     def apply(value):
-        value.update(cancel_requested=False, status='pending')
+        value.update(cancel_requested=False, status='pending', resume_count=value.get('resume_count', 0) + 1)
         for row in value['steps'].values():
             if not row['checkpoint']:
                 if row['attempts']:
@@ -719,6 +741,7 @@ def resume(path, decision):
                 row['status'] = 'pending'
         note(value, 'explicit_resume', decision=decision)
     update(path, apply)
+    execution_metrics.save_run_meta(path)
     return read(path)
 
 

@@ -17,9 +17,11 @@ def summary(state):
         worker = attempt.get('worker_identity') or {}
         return dict(status=row['status'], attempts=len(row['attempts']), checkpoint=row['checkpoint'],
                     reason=row.get('reason'), request_id=attempt.get('request_id'), category=attempt.get('category'),
+                    error=attempt.get('error'), failure_context=attempt.get('failure_context'),
                     worker_pid=worker.get('pid'), heartbeat_at=attempt.get('heartbeat_at'),
                     run_dir=attempt.get('run_dir'), failure_incident_id=attempt.get('failure_incident_id'))
     return dict(task_id=state['task_id'], status=state['status'], revision=state['revision'],
+                reason=state.get('reason'),
                 metrics=execution_metrics.aggregate([state]),
                 cancel_requested=state['cancel_requested'],
                 active_seconds=round(supervisor.active_seconds(state),3), max_active_seconds=state['plan']['max_active_seconds'],

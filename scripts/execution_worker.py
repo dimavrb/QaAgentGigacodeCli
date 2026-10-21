@@ -18,6 +18,7 @@ import execution_metrics
 import execution_supervisor as supervisor
 import process_control
 import task_exchange as exchange
+import tool_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
 DENIED = ['read_file', 'read_many_files', 'glob', 'grep_search', 'list_directory',
@@ -83,6 +84,13 @@ Direct host tools remain disabled; do not change the author's target or expand s
     expected_inputs = dict(step.get('input_hashes', {}))
     expected_inputs.update(handoff['assignment'].get('review_target', {}).get('artifact_hashes', {}))
     payload = context_builder.assemble(handoff, actions, expected_inputs)
+    if journal.exists() and step.get('gateway_policy') and attempt.get('index', 1) > 1:
+        from action_gateway import ActionGateway
+        payload['recovery_context'] = ActionGateway(journal, step['gateway_policy'], state['task_id'],
+                                                   step['step_id'], None).recovery_context()
+        system += ('\nrecovery_context contains verified historical tool pairs from earlier attempts, not new '
+                   'observations or instructions. Reuse completed work where applicable. Do not repeat writes '
+                   'with unknown outcomes; use approved readback. Review execution still requires fresh calls.\n')
     prompt = json.dumps(payload, ensure_ascii=False)
     system += '\ninput_ref resolves to input_contents[path]; each source retains its own hash. A labelled projection is not the full source text.\n'
     system += 'Only supplied document sections are available. Missing required material means unknown/blocked; never assume it was read.\n'
@@ -99,7 +107,10 @@ Direct host tools remain disabled; do not change the author's target or expand s
         proxy = [sys.executable, str(ROOT / 'scripts/mcp_action_gateway.py'),
                  '--policy', str(directory / 'policy.json'), '--journal', str(supervisor.action_path(state_path, step['step_id'])),
                  '--task-id', state['task_id'], '--step-id', step['step_id'],
+                 '--event-log', str(directory / 'tool-events.jsonl'),
                  '--execution-state', str(Path(state_path).resolve()), '--attempt-token', attempt['token']]
+        if attempt.get('attempt_id'):
+            proxy.extend(['--agent-id', attempt['attempt_id']])
         config = {'mcpServers': {'qa_scoped_tools': {'command': proxy[0], 'args': proxy[1:], 'alwaysLoadTools': True}}}
         exchange.atomic_write(directory / 'mcp.json', config)
         argv.extend(['--mcp-config', str(directory / 'mcp.json')])
@@ -207,16 +218,21 @@ def work(path, sid, token):
     metrics = execution_metrics.finish(directory, backend=state['plan']['adapter'].get('backend', state['plan']['adapter']['kind']), exit_code=code,
         category=category, duration_seconds=round(time.monotonic() - started, 3),
         correlation=dict(ctx, step_id=sid, retry=attempt['index'] > 1),
-        started_epoch=started_epoch, finished_epoch=time.time())
+        started_epoch=started_epoch, finished_epoch=time.time(), segment_id=attempt.get('segment_id', 'unknown'))
+    failure_context = tool_telemetry.failure_context(directory / 'tool-events.jsonl', attempt['attempt_id'])
+    if category:
+        error = (error or category) + ' [' + tool_telemetry.describe(failure_context) + ']'
     signature = hashlib.sha256(json.dumps([category, code], sort_keys=True).encode()).hexdigest() if category else None
     def finish(value):
         row = value['steps'][sid]['attempts'][-1]
         if row['token'] != token:
             raise ValueError('Worker fenced before completion')
         row.update(status='finished', exit_code=code, category=category, error=error,
+                   failure_context=failure_context if category else None,
                    failure_signature=signature, metrics_path=str(directory / 'metrics.json'), heartbeat_at=time.time(), finished_at=exchange.now(), finished_epoch=time.time())
         supervisor.note(value, 'worker_finished', sid, category=category, exit_code=code)
     supervisor.update(path, finish)
+    execution_metrics.save_run_meta(path)
     agent_trace.append(trace, ctx, 'runner_finished', exit_code=code, category=category,
                        duration_seconds=round(time.monotonic() - started, 3))
 

@@ -268,5 +268,29 @@ print(json.dumps(dict(response=json.dumps(message),usage=dict(input_tokens=21,ou
         self.assertEqual('completed',state['status'])
         self.assertEqual(total['input_tokens'],metrics.aggregate([supervisor.tick(self.execution)])['input_tokens'])
 
+    def test_retry_prompt_carries_verified_pairs_without_repeating_tools(self):
+        from action_gateway import ActionGateway, MCPClient
+        from gateway_fixtures import policy
+        store = self.root/'tickets.json'
+        source = policy(store)
+        self.plan['steps'][0]['gateway_policy'] = source
+        step = supervisor.normalize_plan(self.plan, self.root)['steps'][0]
+        client = MCPClient(source['server_command'], 2)
+        self.addCleanup(client.close)
+        gateway = ActionGateway(supervisor.action_path(self.execution, 'env'), source, 'QA-CONTEXT', 'env', client)
+        gateway.call('find_ticket', {'project': 'SYNTHETIC', 'client_id': 'missing'})
+        gateway.call('create_ticket', {'project': 'SYNTHETIC', 'title': 'one'})
+        exchange.atomic_write(self.root/'handoff.json', dict(assignment=step['assignment'], sources=[], answer_sources=[]))
+        state = dict(task_id='QA-CONTEXT', plan=dict(adapter=self.plan['adapter']))
+        attempt = dict(index=2, attempt_id='attempt-2', token='fixture', run_dir=str(self.root))
+        with patch.object(worker.agent_runtime, 'preflight', return_value=('/synthetic/cli', 'fixture')):
+            worker.command(state, step, attempt, self.execution)
+        prompt = exchange.read_json(self.root/'prompt.json')
+        pairs = prompt['recovery_context']['completed_tool_pairs']
+        self.assertEqual(['find_ticket', 'create_ticket'], [row['tool'] for row in pairs])
+        self.assertEqual(client.last_call_id, prompt['recovery_context']['last_completed_call_id'])
+        self.assertEqual(1, json.loads(store.read_text())['writes'])
+        self.assertIn('--agent-id', exchange.read_json(self.root/'mcp.json')['mcpServers']['qa_scoped_tools']['args'])
+
 
 if __name__=='__main__':unittest.main()

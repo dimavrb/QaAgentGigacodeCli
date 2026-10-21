@@ -170,8 +170,11 @@ class ManagedExecutionTests(unittest.TestCase):
         for _ in range(3):supervisor.tick(self.execution)
         self.assertEqual('1',self.counter.read_text())
         supervisor.resume(self.execution,'User explicitly resumes')
-        self.wait(lambda state:self.counter.exists() and self.counter.read_text()=='2' and len(state['steps']['env-1']['attempts'])==2 and state['steps']['env-1']['attempts'][-1].get('child_identity'))
+        resumed=self.wait(lambda state:self.counter.exists() and self.counter.read_text()=='2' and len(state['steps']['env-1']['attempts'])==2 and state['steps']['env-1']['attempts'][-1].get('child_identity'))
         self.assertEqual('2',self.counter.read_text())
+        self.assertEqual(['initial', 'resume-1'], [a['segment_id'] for a in resumed['steps']['env-1']['attempts']])
+        metadata=exchange.read_json(self.execution.parent/(self.execution.name+'.runs')/'meta.json')
+        self.assertEqual({'initial', 'resume-1'}, set(metadata['metrics']['segments']))
 
     def test_cancelling_while_awaiting_review_preserves_result_on_resume(self):
         self.init(self.plan())

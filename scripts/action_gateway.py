@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import select
 import subprocess
 import threading
 import time
+
+import tool_telemetry
 
 from task_exchange import atomic_write, locked, now, read_json, required
 
@@ -82,12 +85,18 @@ def validate_policy(source):
 
 class MCPClient:
     """One sequential stdio client; server-initiated capabilities are refused."""
-    def __init__(self, command, timeout=30, cwd=None, stderr=None):
+    def __init__(self, command, timeout=30, cwd=None, stderr=None, *, event_log=None, agent_id=None):
         self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=stderr or subprocess.DEVNULL, text=True, bufsize=1)
         self.timeout, self.counter = timeout, 0
+        self.event_log, self.agent_id = event_log, agent_id
+        self.call_prefix = secrets.token_hex(12)
+        self.last_call_id = None
+        self.timed_out = False
+        os.set_blocking(self.process.stdin.fileno(), False)
         self.messages = queue.Queue()
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         try:
@@ -97,19 +106,48 @@ class MCPClient:
             self.messages.put(exc)
         self.messages.put(EOFError('MCP server stopped'))
 
+    def _send(self, value, deadline):
+        data = memoryview((json.dumps(value) + '\n').encode('utf-8'))
+        descriptor = self.process.stdin.fileno()
+        while data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [descriptor], [], remaining)[1]:
+                raise TimeoutError('MCP send timed out')
+            try:
+                data = data[os.write(descriptor, data):]
+            except BlockingIOError:
+                continue
+
     def notify(self, method, params=None):
         value = dict(jsonrpc='2.0', method=method)
         if params is not None:
             value['params'] = params
-        self.process.stdin.write(json.dumps(value) + '\n')
-        self.process.stdin.flush()
+        self._send(value, time.monotonic() + self.timeout)
 
     def request(self, method, params=None):
+        if self.timed_out:
+            raise TimeoutError('MCP transport timed out; reconnect and reconcile before another call')
         self.counter += 1
-        rid = f'gateway:{self.counter}'
-        self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=rid, method=method, params=params or {})) + '\n')
-        self.process.stdin.flush()
-        deadline = time.monotonic() + self.timeout
+        rid = f'gateway:{self.call_prefix}:{self.counter}'
+        self.last_call_id = rid
+        fields = dict(agentId=self.agent_id, callId=rid, method=method,
+                      tool=(params or {}).get('name') if method == 'tools/call' else None)
+        started = time.monotonic()
+        tool_telemetry.append(self.event_log, 'tool_start', **fields)
+        try:
+            result = self._request(rid, method, params, started + self.timeout)
+        except (OSError, ValueError, EOFError, TimeoutError, KeyError, TypeError) as exc:
+            event = 'tool_timeout' if isinstance(exc, TimeoutError) else 'tool_error'
+            self.timed_out = isinstance(exc, TimeoutError)
+            tool_telemetry.append(self.event_log, event, **fields, duration_seconds=time.monotonic()-started)
+            label = fields['tool'] or method
+            raise type(exc)(f'{exc} [agentId={self.agent_id}, callId={rid}, tool={label}]') from None
+        event = 'tool_error' if isinstance(result, dict) and result.get('isError') else 'tool_end'
+        tool_telemetry.append(self.event_log, event, **fields, duration_seconds=time.monotonic()-started)
+        return result
+
+    def _request(self, rid, method, params, deadline):
+        self._send(dict(jsonrpc='2.0', id=rid, method=method, params=params or {}), deadline)
         while True:
             try:
                 response = self.messages.get(timeout=max(.001, deadline - time.monotonic()))
@@ -120,9 +158,8 @@ class MCPClient:
             if not isinstance(response, dict):
                 raise ValueError('Invalid MCP response')
             if 'method' in response and 'id' in response:
-                self.process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=response['id'],
-                    error=dict(code=-32601, message='Server-initiated requests are disabled'))) + '\n')
-                self.process.stdin.flush()
+                self._send(dict(jsonrpc='2.0', id=response['id'],
+                    error=dict(code=-32601, message='Server-initiated requests are disabled')), deadline)
             elif response.get('id') == rid:
                 if 'error' in response:
                     raise ValueError('MCP server rejected request')
@@ -137,9 +174,11 @@ class MCPClient:
                 self.process.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 self.process.kill()
-                self.process.wait()
-        for stream in (self.process.stdin, self.process.stdout):
-            stream.close()
+                self.process.wait(timeout=1)
+        self.process.stdin.close()
+        self.reader.join(timeout=.2)
+        if not self.reader.is_alive():
+            self.process.stdout.close()
 
 
 class ActionGateway:
@@ -191,6 +230,8 @@ class ActionGateway:
     def _receipt(self, row, result):
         payload = dict(schema_version=1, task_id=self.task_id, step_id=self.step_id,
                        action_id=row['action_id'], tool=row['tool'], arguments=row['arguments'], result=result)
+        if row.get('callId'):
+            payload['callId'] = row['callId']
         if 'context' in row:
             payload.update(kind='review_execution', context=row['context'], fresh=row['fresh'],
                            started_epoch=row['started_epoch'], finished_epoch=row['finished_epoch'])
@@ -222,6 +263,8 @@ class ActionGateway:
                 ('task_id', self.task_id), ('step_id', self.step_id), ('action_id', row['action_id']),
                 ('tool', row['tool']), ('arguments', row['arguments']), ('result', row['result']))):
             raise ValueError('Action receipt changed')
+        if payload.get('callId') != row.get('callId'):
+            raise ValueError('Action receipt callId changed')
         result = copy.deepcopy(row['result'])
         result.setdefault('_meta', {})['qa_action_receipt'] = dict(action_id=row['action_id'],
             path=row['receipt_path'], sha256=row['receipt_sha256'])
@@ -280,7 +323,17 @@ class ActionGateway:
         with nullcontext() if io_owned else self.io_lock():
             self.authorize()  # Recheck after waiting for another call or controller cancellation.
             if rule['effect'] == 'read':
-                return self.client.request('tools/call', dict(name=name, arguments=arguments))
+                result = self.client.request('tools/call', dict(name=name, arguments=arguments))
+                if isinstance(result, dict) and not result.get('isError'):
+                    cid = 'READ-' + secrets.token_hex(16)
+                    row = dict(action_id=cid, tool=name, arguments=copy.deepcopy(arguments), status='verified',
+                               callId=getattr(self.client, 'last_call_id', None))
+                    row.update(self._receipt(row, result))
+                    with locked(self.path):
+                        state = self._read()
+                        state.setdefault('completed_reads', {})[cid] = row
+                        self._save(state, 'read_completed', cid)
+                return result
             canonical = json.dumps([self.task_id, self.step_id, name, arguments], sort_keys=True, allow_nan=False)
             aid = 'ACT-' + hashlib.sha256(canonical.encode()).hexdigest()
             with locked(self.path):
@@ -313,6 +366,7 @@ class ActionGateway:
                 raise
             with locked(self.path):
                 state = self._read()
+                state['actions'][aid]['callId'] = getattr(self.client, 'last_call_id', None)
                 state['actions'][aid].update(status='verified', **self._receipt(state['actions'][aid], result), finished_at=now())
                 self._save(state, 'action_verified', aid)
                 return self._cached(state['actions'][aid])
@@ -389,3 +443,22 @@ class ActionGateway:
             return [dict(action_id=aid, tool=row['tool'], status=row['status'], attempts=row['attempts'],
                          receipt_path=row.get('receipt_path'), receipt_sha256=row.get('receipt_sha256'))
                     for aid, row in state['actions'].items()]
+
+    def recovery_context(self):
+        """Verified completed pairs are historical context, never fresh observations."""
+        with locked(self.path):
+            state = self._read()
+            rows = {**state.get('completed_reads', {}), **state['actions']}
+            completed = []
+            for event in state['events']:
+                if event['kind'] not in ('read_completed', 'action_verified', 'action_reconciled'):
+                    continue
+                row = rows.get(event['action_id'], {})
+                if row.get('status') != 'verified':
+                    continue
+                result = self._cached(row)
+                completed.append(dict(action_id=row['action_id'], callId=row.get('callId'), tool=row['tool'],
+                    result=result, historical=True, receipt_path=row['receipt_path'], receipt_sha256=row['receipt_sha256']))
+            return dict(completed_tool_pairs=completed,
+                        last_completed_call_id=completed[-1]['callId'] if completed else None,
+                        incomplete_actions=[aid for aid, row in state['actions'].items() if row['status'] in ('started', 'unknown')])

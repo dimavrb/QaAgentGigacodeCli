@@ -36,6 +36,24 @@
 Артефакты попыток хранятся с runtime-состоянием вне поставки; их расположение
 видно в `steps.<step_id>.run_dir` CLI-сводки.
 
+В каталоге попытки `metrics.json` и собственный `meta.json` qa-agent сохраняют
+usage терминального ответа CLI, input/output-токены, `cache_read_tokens`,
+`cache_write_tokens`, `request_count`, длительность и `segment_id`. Поддерживаются
+явные cache-счётчики usage: cache_read_tokens/cache_read_input_tokens,
+input_tokens_details.cached_tokens и cache_write_tokens/cache_creation_input_tokens;
+число запросов берётся только из usage.request_count или stats.request_count.
+Нулевой счётчик сохраняется; отсутствующие значения — null, число попыток не
+подменяет число запросов. Cache-токены не прибавляются повторно к input.
+
+`<execution-state>.runs/meta.json` содержит агрегат с сегментами `initial` и
+`resume-N` и обновляется при старте/завершении попытки, обработке сбоя,
+cancel/resume. Для старых попыток без сегмента используется `unknown` без
+пересчёта исторических файлов. Неполные суммы остаются в `known_*` и
+`measured_duration_seconds`; полный итог — null при пропущенных измерениях.
+Это метаданные qa-agent, а не изменение клиентского `.meta.json` или записей
+assistant в транскрипте GIGACODE. Интерактивные расходы и недоступные внутренние
+счётчики клиента автоматически не появляются.
+
 Сборщик не даёт новых tools или прав доступа. В bare-режиме исполнитель использует
 переданные материалы и разрешённый gateway. Ссылка на документ не означает,
 что его содержимое прочитано. Недоступный обязательный материал требует
