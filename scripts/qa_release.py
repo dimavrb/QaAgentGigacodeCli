@@ -90,7 +90,8 @@ def unpack(archive, destination):
 
 def validate(root):
     info = package_info(root)
-    expected_skills = 7 if tuple(map(int, info['package_version'].split('.'))) >= (2, 3, 25) else 6
+    version = tuple(map(int, info['package_version'].split('.')))
+    expected_skills = 8 if version >= (2, 3, 26) else 7 if version >= (2, 3, 25) else 6
     if (info['agent_count'] < 14 or info['skill_count'] < expected_skills or
             not {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands'])):
         raise ValueError('candidate is missing required agents, skills or commands')

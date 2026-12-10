@@ -1,0 +1,4 @@
+interface:
+  display_name: "sbermock REST & Kafka"
+  short_description: "REST/Kafka-заглушки через MCP с профилем проекта"
+  default_prompt: "Используй $sbermock-stubs: загрузи или настрой профиль проекта и создай REST/Kafka-заглушки в sbermock по контракту без тестовых публикаций."

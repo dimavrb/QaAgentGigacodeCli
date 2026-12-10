@@ -28,6 +28,10 @@ POSTGRES_FILES = tuple(prefix + 'postgres-query/' + name
                        for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/psql_read.py',
                                     'references/catalog.sql', 'references/connection-and-memory.md',
                                     'references/operations.md'))
+SBERMOCK_FILES = tuple(prefix + 'sbermock-stubs/' + name
+                      for prefix in ('.gigacode/skills/', 'skills/')
+                      for name in ('SKILL.md', 'agents/openai.yaml', 'references/project-profile.md',
+                                   'references/rest.md', 'references/kafka.md', 'references/operations.md'))
 SKIP = {'__pycache__', '.DS_Store', '.git', '.idea', '.venv', 'node_modules'}
 
 
@@ -79,6 +83,9 @@ def verify_archive(archive: Path) -> dict:
         if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 25):
             if not all('qa-agent/' + name in names for name in POSTGRES_FILES):
                 raise ValueError('Archive is missing PostgreSQL skill resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 26):
+            if not all('qa-agent/' + name in names for name in SBERMOCK_FILES):
+                raise ValueError('Archive is missing sbermock skill resources')
         if 'qa-agent/gigacode-extension.json' in names:
             extension = json.loads(bundle.read('qa-agent/gigacode-extension.json'))
             if extension.get('name') != 'qa-agent' or extension.get('version') != manifest['version']:
@@ -140,6 +147,8 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
         raise ValueError('Package is missing experiment/lesson resources')
     if tuple(map(int, version.split('.'))) >= (2, 3, 25) and not all(name in entries for name in POSTGRES_FILES):
         raise ValueError('Package is missing PostgreSQL skill resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 26) and not all(name in entries for name in SBERMOCK_FILES):
+        raise ValueError('Package is missing sbermock skill resources')
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

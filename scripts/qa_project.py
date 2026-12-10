@@ -83,6 +83,9 @@ def package_info(root: Path = ROOT) -> dict:
     if tuple(map(int, version.split('.'))) >= (2, 3, 25):
         from package_agent import POSTGRES_FILES
         required_resources += POSTGRES_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 26):
+        from package_agent import SBERMOCK_FILES
+        required_resources += SBERMOCK_FILES
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
@@ -232,7 +235,8 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
           'Managed QA roles need synchronization/review: ' + ', '.join(project_agents['conflicts'])
           if project_agents['needs_sync'] or project_agents['status'] == 'needs_attention'
           else 'Project roles are synchronized; local adaptations: ' + ', '.join(project_agents['adapted_roles']))
-    expected_skills = 7 if tuple(map(int, info['package_version'].split('.'))) >= (2, 3, 25) else 6
+    version = tuple(map(int, info['package_version'].split('.')))
+    expected_skills = 8 if version >= (2, 3, 26) else 7 if version >= (2, 3, 25) else 6
     check('skills', info['skill_count'] == expected_skills, str(info['skill_count']))
     check('commands', {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands']), ', '.join(info['commands']))
     config_path = project / CONFIG
