@@ -19,6 +19,7 @@ from stub_contract import STUB_EVENTS, STUB_PLAN_EVENT, read_stub_json, validate
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
+    parser.add_argument('--retest-assignment', type=Path, help='Frozen defect retest scope from coordinator')
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--request-id", required=True)
     parser.add_argument("--agent", required=True)
@@ -60,6 +61,13 @@ def main() -> int:
     try:
         message, _ = parse_message(args.input.read_text(encoding="utf-8"))
         errors = validate_message(message, args.task_id, args.request_id, args.agent, args.scenario_ids)
+        if args.retest_assignment or (isinstance(message.get('payload'), dict) and 'retest' in message['payload']):
+            if not args.retest_assignment:
+                errors.append('defect retest requires --retest-assignment from coordinator')
+            elif not errors:
+                from defect_retest import check_result as check_retest_result
+                check_retest_result(message, args.input.resolve().parent, args.retest_assignment,
+                                    scenario_ids=args.scenario_ids, report_path=args.input)
         if args.jira_assignment or args.require_jira_checks or {'publication_artifact', 'jira_assignment_sha256'} & message['payload'].keys():
             if not args.jira_assignment:
                 if message['event'] != 'blocked' or {'publication_artifact', 'jira_assignment_sha256'} & message['payload'].keys():

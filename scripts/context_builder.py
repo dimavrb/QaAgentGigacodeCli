@@ -96,6 +96,8 @@ def profile(assignment, step):
     add('docs/CONTRACT.md','contract')
     add('docs/SELF_REVIEW.md','self_review')
     if role in QUALITY_ROLES: add('.gigacode/skills/qa-check-quality/SKILL.md')
+    if assignment.get('workflow') == 'defect_retest' or assignment.get('retest_assignment') or scope == 'defect_retest':
+        add('docs/DEFECT_RETEST.md')
     if role in ('qa-analyst','qa-test-plan-writer'):
         add('docs/TEST_PLAN.md','sections',['','Маршрут','Выбор сценариев до детализации','Смысловые дубли','Вопросы и частичная готовность','Адресные изменения и ревью','Проверка артефактов'])
         add('docs/TEST_DESIGN.md'); add('docs/TEST_CASE_STYLE.md'); add('docs/TEST_CASE_SELECTION.md')

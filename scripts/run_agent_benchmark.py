@@ -173,7 +173,8 @@ def usage_tokens(envelope):
 
 
 def run_benchmark(output, *, cli=None, repeats=1, model=None, max_wall_time='5m', self_review=True,
-                  suite_path=SUITE, check_quality=True, profile_skills=False, measurement_kind='live', runtime_config=None):
+                  suite_path=SUITE, check_quality=True, profile_skills=False, measurement_kind='live', runtime_config=None,
+                  experiment_plan=None, experiment_arm=None):
     runtime = agent_runtime.load_runtime(runtime_config, executable=cli)
     seconds = duration_seconds(max_wall_time)
     if type(repeats) is not int or not 1 <= repeats <= 20:
@@ -193,6 +194,26 @@ def run_benchmark(output, *, cli=None, repeats=1, model=None, max_wall_time='5m'
     systems = {case['case_id']: instructions(case['case_id'], self_review, check_quality,
                 case.get('agent'), profile_skills, test_type=case.get('test_type'),
                 instruction_paths=case.get('instruction_paths', [])) for case in suite['cases']}
+    experiment = None
+    if experiment_plan is not None:
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from qa_agent.experiments import benchmark_variant, RULE_KEY
+        experiment, rule, targets = benchmark_variant(experiment_plan, output, fingerprint, repeats, model, experiment_arm,
+            dict(self_review=self_review, check_quality=check_quality, profile_skills=profile_skills, max_wall_time=max_wall_time))
+        if experiment_arm == 'candidate':
+            for cid in targets:
+                system, snapshots = systems[cid]
+                body = '\n\n'.join(f'Источник инструкций: {name}\n{text}' for name, text in snapshots.items())
+                snapshots = dict(snapshots)
+                if RULE_KEY in snapshots:
+                    raise ValueError('Experimental rule already present')
+                snapshots[RULE_KEY] = rule
+                systems[cid] = ('\n\n'.join(f'Источник инструкций: {name}\n{text}' for name, text in snapshots.items())
+                                + system[len(body):], snapshots)
+    elif experiment_arm is not None:
+        raise ValueError('experiment_arm requires experiment_plan')
     output = Path(output).resolve()
     # Exclusive directory reservation prevents accidental replacement of a baseline.
     output.mkdir(parents=True, exist_ok=False)
@@ -209,6 +230,8 @@ def run_benchmark(output, *, cli=None, repeats=1, model=None, max_wall_time='5m'
                     measurement_kind=measurement_kind, max_wall_time=max_wall_time,
                     memory='disabled', semantic_quality='not_reviewed',
                     trace_id=trace_id, trials=[], backend=runtime['backend'], **agent_trace.package_identity())
+    if experiment is not None:
+        manifest['experiment'] = experiment
     write_json(output / 'run.json', manifest)
     trace = output / 'trace.jsonl'
     agent_trace.append(trace, ctx, 'benchmark_started', repeats=repeats)
@@ -224,6 +247,12 @@ def run_benchmark(output, *, cli=None, repeats=1, model=None, max_wall_time='5m'
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             error = f'CLI preflight failed: {exc}'
     manifest['cli_version'] = cli_version
+    if error is None and experiment is not None:
+        from qa_agent.experiments import verify, fingerprint as plan_fingerprint
+        pinned = verify(experiment_plan)[0]['proposal']['conditions']
+        if (plan_fingerprint(experiment_plan) != experiment['plan_sha256']
+                or any(manifest.get(key) != value for key, value in pinned.items() if key != 'model')):
+            error = 'CLI/runtime identity differs from the preregistered experiment'
     if error:
         manifest.update(status='unavailable', error=error)
         write_json(output / 'run.json', manifest)
@@ -316,6 +345,8 @@ def main():
     parser.add_argument('--suite', type=Path, default=SUITE)
     parser.add_argument('--check-quality', choices=['on', 'off'], default='on')
     parser.add_argument('--profile-skills', choices=['on', 'off'], default='off')
+    parser.add_argument('--experiment-plan', type=Path)
+    parser.add_argument('--experiment-arm', choices=['baseline', 'candidate'])
     parser.add_argument('--measurement-kind', choices=['live', 'fixture'], default='live',
                         help='Use fixture for synthetic CLI adapters; never count them as model measurements')
     args = parser.parse_args()
@@ -324,7 +355,8 @@ def main():
                                repeats=args.repeats, max_wall_time=args.max_wall_time,
                                self_review=args.self_review == 'on', suite_path=args.suite,
                                check_quality=args.check_quality == 'on', profile_skills=args.profile_skills == 'on',
-                               measurement_kind=args.measurement_kind, runtime_config=args.runtime_config)
+                               measurement_kind=args.measurement_kind, runtime_config=args.runtime_config,
+                               experiment_plan=args.experiment_plan, experiment_arm=args.experiment_arm)
         print(json.dumps(dict(status=result['status'], semantic_quality=result['semantic_quality'],
                               output_dir=str(args.output_dir.resolve()), error=result.get('error')), ensure_ascii=False))
         return 0 if result['status'] == 'captured' else 2

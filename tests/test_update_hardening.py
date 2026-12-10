@@ -68,19 +68,98 @@ class UpdateHardeningTests(UpdateFixture, unittest.TestCase):
                                '--state-dir', str(c.state), command], cwd=c.source, env=env,
                               capture_output=True, text=True, timeout=20)
 
-    def test_recovery_helper_refuses_observed_active_cli_without_changing_files(self):
-        c = self; target = c.publish(); c.apply()
+    def test_rollback_guards_then_interrupted_restore_preserve_files_modes_and_history(self):
+        """Share the completed update; every refusal must preserve its precondition."""
+        executable = self.installed / 'scripts/qa_start.py'
+        executable.chmod(0o755)
+        target = self.publish()
+        self.apply()
         def snapshot(root):
             return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob('*')
                     if path.is_file() and '.git' not in path.relative_to(root).parts}
-        source_before = snapshot(c.source)
-        installed_before = snapshot(c.installed)
-        refused = self.helper(process_rows='4242 /fixture/bin/gigacode --mode qa\n')
-        self.assertEqual(2, refused.returncode)
-        self.assertIn('close active GIGACODE work', refused.stderr)
-        self.assertEqual(target, c.git(c.source, 'rev-parse', 'HEAD'))
-        self.assertEqual(source_before, snapshot(c.source))
-        self.assertEqual(installed_before, snapshot(c.installed))
+        source_before, installed_before = snapshot(self.source), snapshot(self.installed)
+        journal_before = (self.state / 'recovery.json').read_bytes()
+        with self.subTest(gate='active_cli'):
+            refused = self.helper(process_rows='4242 /fixture/bin/gigacode --mode qa\n')
+            self.assertEqual(2, refused.returncode)
+            self.assertIn('close active GIGACODE work', refused.stderr)
+            self.assertEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+            self.assertEqual(source_before, snapshot(self.source))
+            self.assertEqual(installed_before, snapshot(self.installed))
+        with self.subTest(gate='installed_edit'):
+            path = self.installed / 'README.md'
+            original = path.read_bytes()
+            try:
+                path.write_text('Unrelated user adaptation')
+                refused = self.helper()
+                self.assertEqual(2, refused.returncode)
+                self.assertIn('unrelated local edits', refused.stderr)
+                self.assertEqual('Unrelated user adaptation', path.read_text())
+                self.assertEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+            finally:
+                path.write_bytes(original)
+        with self.subTest(gate='backup_corruption'):
+            backup = self.state / qa_recover.load(self.state)['snapshot']
+            original = backup.read_bytes()
+            try:
+                backup.write_bytes(original + b'corrupt snapshot')
+                refused = self.helper()
+                self.assertEqual(2, refused.returncode)
+                self.assertIn('snapshot checksum', refused.stderr)
+                self.assertEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+            finally:
+                backup.write_bytes(original)
+        with self.subTest(gate='source_edit'):
+            path = self.source / 'README.md'
+            original = path.read_bytes()
+            try:
+                path.write_text('Unrelated source edit')
+                refused = self.helper()
+                self.assertEqual(2, refused.returncode)
+                self.assertIn('unrelated changes', refused.stderr)
+                self.assertEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+            finally:
+                path.write_bytes(original)
+        with self.subTest(gate='active_session'):
+            with updater.SessionLock(self.state) as lock:
+                lock.share()
+                self.assertEqual(2, self.helper().returncode)
+            self.assertEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+        state = self.project / '.qa-agent-state/execution.json'
+        state.parent.mkdir()
+        with self.subTest(gate='managed_execution'):
+            state.write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'running'}))
+            refused = self.helper()
+            self.assertEqual(2, refused.returncode)
+            self.assertIn('stop active assignments', refused.stderr)
+            state.write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'cancelled'}))
+        self.assertEqual(journal_before, (self.state / 'recovery.json').read_bytes())
+        self.assertEqual(source_before, snapshot(self.source))
+        self.assertEqual(installed_before, snapshot(self.installed))
+        with self.subTest(stage='interrupted_directory_rename'):
+            rename = os.rename
+            def crash(source, destination, **kwargs):
+                if str(source).startswith('.qa-restore-'):
+                    raise OSError('injected power-loss boundary')
+                return rename(source, destination, **kwargs)
+            with patch('qa_recover.os.rename', side_effect=crash), self.assertRaises(OSError):
+                qa_recover.rollback(self.state)
+            self.assertFalse(self.installed.exists())
+            self.assertEqual('restoring', qa_recover.load(self.state)['phase'])
+        with self.subTest(stage='resume_and_idempotent_readback'):
+            allowed = self.helper()
+            self.assertEqual(0, allowed.returncode, allowed.stderr)
+            self.assertTrue(updater.payload_matches(self.source, self.installed))
+            self.assertEqual('cancelled', json.loads(state.read_text())['status'])
+            self.assertEqual(0o755, executable.stat().st_mode & 0o777)
+            journal = qa_recover.load(self.state)
+            self.assertTrue((self.state / journal['failed_snapshot']).is_file())
+            self.assertFalse(Path(journal['displaced_path']).exists())
+            self.assertEqual([], list(self.installed.parent.glob('.qa-displaced-*')))
+            before = (self.state / 'recovery.json').read_bytes()
+            self.assertEqual(0, self.helper().returncode)
+            self.assertEqual(before, (self.state / 'recovery.json').read_bytes())
+
 
     def test_independent_helper_works_when_the_mutable_launcher_cannot_import(self):
         c = self
@@ -118,52 +197,8 @@ class UpdateHardeningTests(UpdateFixture, unittest.TestCase):
         self.assertIsNone(updater.load_state(c.state)['pending'])
         c.assert_project_preserved()
 
-    def test_backup_corruption_and_unrelated_installed_edits_refuse_rollback(self):
-        c = self; target = c.publish(); c.apply()
-        path = c.installed / 'README.md'; path.write_text('Unrelated user adaptation')
-        refused = self.helper()
-        self.assertEqual(2, refused.returncode)
-        self.assertIn('unrelated local edits', refused.stderr)
-        self.assertEqual('Unrelated user adaptation', path.read_text())
-        self.assertEqual(target, c.git(c.source, 'rev-parse', 'HEAD'))
-        path.write_bytes((c.source / 'README.md').read_bytes())
-        journal = qa_recover.load(c.state)
-        backup = c.state / journal['snapshot']
-        with backup.open('ab') as stream:
-            stream.write(b'corrupt snapshot')
-        refused = self.helper()
-        self.assertEqual(2, refused.returncode)
-        self.assertIn('snapshot checksum', refused.stderr)
-        self.assertEqual(target, c.git(c.source, 'rev-parse', 'HEAD'))
 
-    def test_dirty_source_and_active_session_prevent_rollback(self):
-        c = self; target = c.publish(); c.apply()
-        path = c.source / 'README.md'; expected = path.read_bytes(); path.write_text('Unrelated source edit')
-        refused = self.helper()
-        self.assertEqual(2, refused.returncode)
-        self.assertIn('unrelated changes', refused.stderr)
-        self.assertEqual(target, c.git(c.source, 'rev-parse', 'HEAD'))
-        path.write_bytes(expected)
-        with updater.SessionLock(c.state) as lock:
-            lock.share()
-            refused = self.helper()
-            self.assertEqual(2, refused.returncode)
-        self.assertEqual(target, c.git(c.source, 'rev-parse', 'HEAD'))
 
-    def test_crash_between_directory_renames_can_resume_independently(self):
-        c = self; c.publish(); c.apply()
-        original = os.rename
-        def crash(source, destination, **kwargs):
-            if str(source).startswith('.qa-restore-'):
-                raise OSError('injected power-loss boundary')
-            return original(source, destination, **kwargs)
-        with patch('qa_recover.os.rename', side_effect=crash), self.assertRaises(OSError):
-            qa_recover.rollback(c.state)
-        self.assertFalse(c.installed.exists())
-        self.assertEqual('restoring', qa_recover.load(c.state)['phase'])
-        result = self.helper()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue(updater.payload_matches(c.source, c.installed))
 
     def test_recovery_intent_survives_crash_before_pending_marker(self):
         c = self; c.publish()
@@ -196,32 +231,7 @@ class UpdateHardeningTests(UpdateFixture, unittest.TestCase):
         self.assertEqual(c.base, c.git(c.source, 'rev-parse', 'HEAD'))
         self.assertIsNone(updater.load_state(c.state)['pending'])
 
-    def test_managed_execution_must_be_stopped_before_rollback(self):
-        c = self; c.publish(); c.apply()
-        state = c.project / '.qa-agent-state/execution.json'; state.parent.mkdir()
-        state.write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'running'}))
-        refused = self.helper()
-        self.assertEqual(2, refused.returncode)
-        self.assertIn('stop active assignments', refused.stderr)
-        state.write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'cancelled'}))
-        allowed = self.helper()
-        self.assertEqual(0, allowed.returncode, allowed.stderr)
-        self.assertEqual('cancelled', json.loads(state.read_text())['status'])
 
-    def test_rollback_preserves_modes_and_archives_displaced_extension_outside_install_root(self):
-        c = self
-        executable = c.installed / 'scripts/qa_start.py'; executable.chmod(0o755)
-        c.publish(); c.apply()
-        result = self.helper()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(0o755, executable.stat().st_mode & 0o777)
-        journal = qa_recover.load(c.state)
-        self.assertTrue((c.state / journal['failed_snapshot']).is_file())
-        self.assertFalse(Path(journal['displaced_path']).exists())
-        self.assertEqual([], list(c.installed.parent.glob('.qa-displaced-*')))
-        before = (c.state / 'recovery.json').read_bytes()
-        self.assertEqual(0, self.helper().returncode)
-        self.assertEqual(before, (c.state / 'recovery.json').read_bytes())
 
     def test_crash_after_completion_marker_reconciles_journal_before_next_update(self):
         c = self; c.publish()

@@ -85,6 +85,18 @@ def metadata(project, *, verify=True, pending_ok=False):
     mandatory = [PACKAGE / 'VERSION', PACKAGE / 'gigacode-extension.json',
                  PACKAGE / 'scripts/qa_install.py', PACKAGE / 'scripts/qa_project.py',
                  Path('.gigacode/commands/qa.md')]
+    if tuple(map(int, value['package_version'].split('.'))) >= (2, 3, 20):
+        from package_agent import APPLICATION_FILES
+        mandatory.extend(PACKAGE / name for name in ('scripts/qa.py', *APPLICATION_FILES))
+    if tuple(map(int, value['package_version'].split('.'))) >= (2, 3, 21):
+        from package_agent import RETEST_FILES
+        mandatory.extend(PACKAGE / name for name in RETEST_FILES)
+    if tuple(map(int, value['package_version'].split('.'))) >= (2, 3, 22):
+        from package_agent import REFLECTION_FILES
+        mandatory.extend(PACKAGE / name for name in REFLECTION_FILES)
+    if tuple(map(int, value['package_version'].split('.'))) >= (2, 3, 24):
+        from package_agent import LEARNING_FILES
+        mandatory.extend(PACKAGE / name for name in LEARNING_FILES)
     if any(p.as_posix() not in value['files'] for p in mandatory):
         raise ValueError('installation manifest is missing required files')
     if verify:

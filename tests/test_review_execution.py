@@ -119,21 +119,93 @@ class RuntimeReviewTests(unittest.TestCase):
         self.assess(result)
         exchange.finish_task(self.registry,'passed','Independent conclusion and fresh runtime observations checked',None)
 
-    def test_three_actual_launches_verify_runtime_criterion_and_finish(self):
+    def test_runtime_acceptance_receipts_fencing_and_cli_policy(self):
         result = self.accepted()
-        row = self.reviewer(result)
-        message = exchange.read_json(row['result']['path'])
-        self.assertEqual(3, len(message['payload']['execution_checks']))
-        observations = []
-        for check in message['payload']['execution_checks']:
-            receipt = check_receipt(check['receipt'], row['assignment'])
-            self.assertIn(check['receipt'], row['result']['artifact_hashes'])
-            self.assertEqual('managed-worker:' + receipt['context']['attempt_token'], row['owner_task_id'])
-            self.assertIn('Ran 1 test', receipt['result']['structuredContent']['stderr'])
-            observations.append(receipt['result']['structuredContent']['exit_code'])
-        self.assertEqual([0, 1, 0], observations)
+        with self.subTest(check='fresh_receipts'):
+            row = self.reviewer(result)
+            message = exchange.read_json(row['result']['path'])
+            self.assertEqual(3, len(message['payload']['execution_checks']))
+            observations = []
+            for check in message['payload']['execution_checks']:
+                receipt = check_receipt(check['receipt'], row['assignment'])
+                self.assertIn(check['receipt'], row['result']['artifact_hashes'])
+                self.assertEqual('managed-worker:' + receipt['context']['attempt_token'], row['owner_task_id'])
+                self.assertIn('Ran 1 test', receipt['result']['structuredContent']['stderr'])
+                observations.append(receipt['result']['structuredContent']['exit_code'])
+            self.assertEqual([0, 1, 0], observations)
+        with self.subTest(check='expected_result_arguments_and_tool_are_checked_against_actual_receipt'):
+            row = self.reviewer(result)
+            payload = exchange.read_json(row['result']['path'])['payload']
+            self.assertTrue(covers(payload, row['assignment'], 'C', execution_specs()))
+            for mutate in (
+                lambda specs: specs[0]['expected_result'].update({'/structuredContent/exit_code': 1}),
+                lambda specs: specs[0]['expected_arguments'].update({'/project': 'ANOTHER'}),
+                lambda specs: specs[0].update(tool='unapproved'),
+                lambda specs: specs[0]['expected_result'].update({'/structuredContent/exit_code': False}),
+            ):
+                specs = execution_specs()
+                mutate(specs)
+                self.assertFalse(covers(payload, row['assignment'], 'C', specs))
+            payload['execution_checks'].pop()
+            self.assertFalse(covers(payload, row['assignment'], 'C', execution_specs()))
+        with self.subTest(check='completed_attempt_cannot_launch_another_probe'):
+            runtime = self.reviewer(result)['assignment']['review_execution']
+            with self.assertRaisesRegex(ValueError, 'active'):
+                context_for(runtime['execution_state'], runtime['step_id'], runtime['attempt_token'])
+            state = supervisor.read(runtime['execution_state'])
+            attempt = state['steps'][runtime['step_id']]['attempts'][-1]
+            run = subprocess.run([sys.executable, str(ROOT/'scripts/mcp_action_gateway.py'),
+                '--policy', str(Path(attempt['run_dir'])/'policy.json'),
+                '--journal', str(supervisor.action_path(runtime['execution_state'], runtime['step_id'])),
+                '--task-id', 'T', '--step-id', runtime['step_id'], '--execution-state', runtime['execution_state'],
+                '--attempt-token', runtime['attempt_token']], input='', text=True, capture_output=True)
+            self.assertNotEqual(0, run.returncode)
+            self.assertIn('fenced before backend start', run.stderr)
         self.assess(result)
+        with self.subTest(check='changed_receipt_blocks_finish'):
+            check = exchange.read_json(self.reviewer(result)['result']['path'])['payload']['execution_checks'][0]
+            receipt = Path(check['receipt'])
+            original = receipt.read_bytes()
+            try:
+                receipt.write_text('Changed observed runtime result')
+                with self.assertRaises(ValueError):
+                    exchange.finish_task(self.registry, 'passed', 'Stale proof', None)
+            finally:
+                receipt.write_bytes(original)
         exchange.finish_task(self.registry, 'passed', 'Synthetic runtime reviewed', None)
+        with self.subTest(check='cli_reviewer_has_only_its_own_gateway_and_runtime_instructions'):
+            assignment = self.reviewer(result)['assignment']
+            runtime = assignment['review_execution']
+            state = supervisor.read(runtime['execution_state'])
+            step = state['plan']['steps'][0]
+            attempt = state['steps'][runtime['step_id']]['attempts'][-1]
+            state['plan']['adapter'] = dict(kind='gigacode', executable='synthetic-cli')
+            flags = '--bare --exclude-tools --append-system-prompt --output-format --max-wall-time --max-session-turns --mcp-config --allowed-tools'
+            with patch.object(execution_worker.shutil, 'which', return_value='/synthetic/cli'), patch.object(
+                    execution_worker.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=flags, stderr='')):
+                argv = execution_worker.command(state, step, attempt, runtime['execution_state'])
+            self.assertEqual('mcp__qa_scoped_tools', argv[argv.index('--allowed-tools') + 1])
+            self.assertIn('run_shell_command', argv)
+            system = (Path(attempt['run_dir'])/'system.md').read_text()
+            self.assertIn('qa_review_execution_receipt', system)
+            self.assertIn('execution_checks', system)
+        with self.subTest(check='tampered_policy_is_rejected_before_starting_its_backend'):
+            runtime = self.reviewer(result)['assignment']['review_execution']
+            state = supervisor.read(runtime['execution_state'])
+            attempt = state['steps'][runtime['step_id']]['attempts'][-1]
+            policy_path = Path(attempt['run_dir'])/'policy.json'
+            policy = exchange.read_json(policy_path)
+            marker = self.root/'unapproved-start.txt'
+            policy['server_command'] = [sys.executable, '-c', 'from pathlib import Path; Path(' + repr(str(marker)) + ').write_text("started")']
+            exchange.atomic_write(policy_path, policy)
+            run = subprocess.run([sys.executable, str(ROOT/'scripts/mcp_action_gateway.py'), '--policy', str(policy_path),
+                '--journal', str(supervisor.action_path(runtime['execution_state'], runtime['step_id'])),
+                '--task-id', 'T', '--step-id', runtime['step_id'], '--execution-state', runtime['execution_state'],
+                '--attempt-token', runtime['attempt_token']], input='', text=True, capture_output=True)
+            self.assertNotEqual(0, run.returncode)
+            self.assertIn('frozen execution plan', run.stderr)
+            self.assertFalse(marker.exists())
+
 
     def test_weak_assert_is_corrected_and_new_revision_gets_new_observations(self):
         result = self.run_cycle(author='correct-once')
@@ -175,30 +247,7 @@ class RuntimeReviewTests(unittest.TestCase):
         self.assertEqual('blocked', result['status'])
         self.assertEqual('reported', exchange.read_state(self.registry)['requests']['author']['status'])
 
-    def test_changed_receipt_after_assessment_blocks_finish(self):
-        result = self.accepted()
-        self.assess(result)
-        check = exchange.read_json(self.reviewer(result)['result']['path'])['payload']['execution_checks'][0]
-        Path(check['receipt']).write_text('Changed observed runtime result')
-        with self.assertRaises(ValueError):
-            exchange.finish_task(self.registry, 'passed', 'Stale proof', None)
 
-    def test_expected_result_arguments_and_tool_are_checked_against_actual_receipt(self):
-        result = self.accepted()
-        row = self.reviewer(result)
-        payload = exchange.read_json(row['result']['path'])['payload']
-        self.assertTrue(covers(payload, row['assignment'], 'C', execution_specs()))
-        for mutate in (
-            lambda specs: specs[0]['expected_result'].update({'/structuredContent/exit_code': 1}),
-            lambda specs: specs[0]['expected_arguments'].update({'/project': 'ANOTHER'}),
-            lambda specs: specs[0].update(tool='unapproved'),
-            lambda specs: specs[0]['expected_result'].update({'/structuredContent/exit_code': False}),
-        ):
-            specs = execution_specs()
-            mutate(specs)
-            self.assertFalse(covers(payload, row['assignment'], 'C', specs))
-        payload['execution_checks'].pop()
-        self.assertFalse(covers(payload, row['assignment'], 'C', execution_specs()))
 
     def test_required_runtime_policy_is_checked_before_author_launch(self):
         plan = self.plan()
@@ -230,38 +279,7 @@ class RuntimeReviewTests(unittest.TestCase):
         self.assertTrue(validate_review(payload, 'review_passed'))
         self.assertEqual([], validate_review(payload, 'blocked'))
 
-    def test_completed_attempt_cannot_launch_another_probe(self):
-        result = self.accepted()
-        runtime = self.reviewer(result)['assignment']['review_execution']
-        with self.assertRaisesRegex(ValueError, 'active'):
-            context_for(runtime['execution_state'], runtime['step_id'], runtime['attempt_token'])
-        state = supervisor.read(runtime['execution_state'])
-        attempt = state['steps'][runtime['step_id']]['attempts'][-1]
-        run = subprocess.run([sys.executable, str(ROOT/'scripts/mcp_action_gateway.py'),
-            '--policy', str(Path(attempt['run_dir'])/'policy.json'),
-            '--journal', str(supervisor.action_path(runtime['execution_state'], runtime['step_id'])),
-            '--task-id', 'T', '--step-id', runtime['step_id'], '--execution-state', runtime['execution_state'],
-            '--attempt-token', runtime['attempt_token']], input='', text=True, capture_output=True)
-        self.assertNotEqual(0, run.returncode)
-        self.assertIn('fenced before backend start', run.stderr)
 
-    def test_cli_reviewer_has_only_its_own_gateway_and_runtime_instructions(self):
-        result = self.accepted()
-        assignment = self.reviewer(result)['assignment']
-        runtime = assignment['review_execution']
-        state = supervisor.read(runtime['execution_state'])
-        step = state['plan']['steps'][0]
-        attempt = state['steps'][runtime['step_id']]['attempts'][-1]
-        state['plan']['adapter'] = dict(kind='gigacode', executable='synthetic-cli')
-        flags = '--bare --exclude-tools --append-system-prompt --output-format --max-wall-time --max-session-turns --mcp-config --allowed-tools'
-        with patch.object(execution_worker.shutil, 'which', return_value='/synthetic/cli'), patch.object(
-                execution_worker.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=flags, stderr='')):
-            argv = execution_worker.command(state, step, attempt, runtime['execution_state'])
-        self.assertEqual('mcp__qa_scoped_tools', argv[argv.index('--allowed-tools') + 1])
-        self.assertIn('run_shell_command', argv)
-        system = (Path(attempt['run_dir'])/'system.md').read_text()
-        self.assertIn('qa_review_execution_receipt', system)
-        self.assertIn('execution_checks', system)
 
     def test_generic_result_reviewer_can_execute_with_its_own_policy(self):
         definition = copy.deepcopy(self.definition)
@@ -313,23 +331,6 @@ class RuntimeReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             context_for(runtime['execution_state'], runtime['step_id'], runtime['attempt_token'])
 
-    def test_tampered_policy_is_rejected_before_starting_its_backend(self):
-        result = self.accepted()
-        runtime = self.reviewer(result)['assignment']['review_execution']
-        state = supervisor.read(runtime['execution_state'])
-        attempt = state['steps'][runtime['step_id']]['attempts'][-1]
-        policy_path = Path(attempt['run_dir'])/'policy.json'
-        policy = exchange.read_json(policy_path)
-        marker = self.root/'unapproved-start.txt'
-        policy['server_command'] = [sys.executable, '-c', 'from pathlib import Path; Path(' + repr(str(marker)) + ').write_text("started")']
-        exchange.atomic_write(policy_path, policy)
-        run = subprocess.run([sys.executable, str(ROOT/'scripts/mcp_action_gateway.py'), '--policy', str(policy_path),
-            '--journal', str(supervisor.action_path(runtime['execution_state'], runtime['step_id'])),
-            '--task-id', 'T', '--step-id', runtime['step_id'], '--execution-state', runtime['execution_state'],
-            '--attempt-token', runtime['attempt_token']], input='', text=True, capture_output=True)
-        self.assertNotEqual(0, run.returncode)
-        self.assertIn('frozen execution plan', run.stderr)
-        self.assertFalse(marker.exists())
 
 
 class ObservationGatewayTests(unittest.TestCase):

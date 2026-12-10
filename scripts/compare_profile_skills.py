@@ -93,6 +93,8 @@ def load_run(directory, require_grading=True):
 
 
 def comparable(a, b):
+    if a.get('experiment') is not None or b.get('experiment') is not None:
+        raise ValueError('Experience experiments require the experiment comparison route')
     # Failed preflight has no executable fingerprint and cannot yield a measurement.
     # Preserve its diagnostic report; captured runs still require complete provenance.
     if a.get('status') != 'unavailable' and b.get('status') != 'unavailable':

@@ -68,8 +68,23 @@ def package_info(root: Path = ROOT) -> dict:
         required_resources += ('scripts/qa_task_create.py', 'scripts/qa_install.py')
     if tuple(map(int, version.split('.'))) >= (2, 3, 14):
         required_resources += ('scripts/qa_project_update.py',)
+    if tuple(map(int, version.split('.'))) >= (2, 3, 20):
+        from package_agent import APPLICATION_FILES
+        required_resources += ('scripts/qa.py', *APPLICATION_FILES)
+    if tuple(map(int, version.split('.'))) >= (2, 3, 21):
+        from package_agent import RETEST_FILES
+        required_resources += RETEST_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 22):
+        from package_agent import REFLECTION_FILES
+        required_resources += REFLECTION_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 24):
+        from package_agent import LEARNING_FILES
+        required_resources += LEARNING_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 25):
+        from package_agent import POSTGRES_FILES
+        required_resources += POSTGRES_FILES
     for relative in required_resources:
-        if not (root / relative).is_file():
+        if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
     return {'package_name': 'qa-agent', 'package_version': version, 'package_root': str(root),
             'coordinator': str(root / 'docs/COORDINATOR.md'),
@@ -217,7 +232,8 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
           'Managed QA roles need synchronization/review: ' + ', '.join(project_agents['conflicts'])
           if project_agents['needs_sync'] or project_agents['status'] == 'needs_attention'
           else 'Project roles are synchronized; local adaptations: ' + ', '.join(project_agents['adapted_roles']))
-    check('skills', info['skill_count'] == 6, str(info['skill_count']))
+    expected_skills = 7 if tuple(map(int, info['package_version'].split('.'))) >= (2, 3, 25) else 6
+    check('skills', info['skill_count'] == expected_skills, str(info['skill_count']))
     check('commands', {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands']), ', '.join(info['commands']))
     config_path = project / CONFIG
     if portable or (config_path.exists() and not installation_error):

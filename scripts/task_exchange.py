@@ -140,18 +140,76 @@ def refresh(state):
                               'passed' if latest_statuses and all(s == 'accepted' for s in latest_statuses) else 'not_required')
 
 
-def mutate(path, expected_revision, operation):
+class RevisionConflict(ValueError):
+    """The caller must read the current registry before a new command."""
+
+
+class CommandConflict(ValueError):
+    """A command ID was reused for a different operation or arguments."""
+
+
+def command_metadata(command_id, operation, arguments):
+    if (not isinstance(command_id, str) or not command_id.strip()
+            or command_id != command_id.strip() or len(command_id) > 200):
+        raise ValueError('command_id must contain 1..200 characters without surrounding whitespace')
+    packet = dict(operation=required(operation, 'operation'), arguments=arguments)
+    encoded = json.dumps(packet, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    return dict(command_id=command_id, request_sha256=hashlib.sha256(encoded).hexdigest())
+
+
+def command_reply(state, command):
+    receipts = state.get('command_receipts', {})
+    if not isinstance(receipts, dict):
+        raise ValueError('Damaged command receipts')
+    receipt = receipts.get(command['command_id'])
+    if receipt is None:
+        return None
+    if (not isinstance(receipt, dict) or not isinstance(receipt.get('reply'), dict)
+            or not isinstance(receipt.get('request_sha256'), str)):
+        raise ValueError('Damaged command receipt')
+    if receipt['request_sha256'] != command['request_sha256']:
+        raise CommandConflict('command_id already belongs to different arguments')
+    return copy.deepcopy(receipt['reply'])
+
+
+def record_command(state, command, reply):
+    receipts = state.setdefault('command_receipts', {})
+    if len(receipts) >= 1000:
+        raise ValueError('Command receipt limit reached; do not discard receipts to retry a command')
+    receipts[command['command_id']] = dict(request_sha256=command['request_sha256'],
+                                         reply=copy.deepcopy(reply))
+
+
+def write_command_state(path, state):
+    from qa_files import atomic_text
+    from qa_tasks import MAX_STATE_BYTES
+    data = json.dumps(state, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+    if len(data.encode('utf-8')) > MAX_STATE_BYTES:
+        raise ValueError('Task registry exceeds the supported 4 MiB limit')
+    atomic_text(path, data)
+
+
+def mutate(path, expected_revision, operation, *, command=None):
     with locked(path) as target:
         state = read_state(target)
+        if command is not None:
+            reply = command_reply(state, command)
+            if reply is not None:
+                return reply
         if expected_revision is not None and state['revision'] != expected_revision:
-            raise ValueError(f"Ревизия изменилась: ожидалась {expected_revision}, текущая {state['revision']}. Прочитайте состояние заново.")
+            raise RevisionConflict(f"Ревизия изменилась: ожидалась {expected_revision}, текущая {state['revision']}. Прочитайте состояние заново.")
         previous = copy.deepcopy(state)
         result = operation(state)
-        if state != previous:
+        if state != previous or command is not None:
             state['revision'] += 1
             state['updated_at'] = now()
             refresh(state)
-            atomic_write(target, state)
+            reply = dict(revision=state['revision'], result=result)
+            if command is not None:
+                record_command(state, command, reply)
+                write_command_state(target, state)
+            else:
+                atomic_write(target, state)
         return dict(revision=state['revision'], result=result)
 
 
@@ -211,6 +269,19 @@ def assignment_record(source, base):
     record['inputs'] = [local_path(i, base) for i in id_list(source.get('inputs', []), 'inputs')]
     record['result_path'] = local_path(record['result_path'], base)
     record['artifact_base'] = local_path(source.get('artifact_base', str(Path(record['result_path']).parent)), base)
+    if record.get('workflow') == 'defect_retest' or record.get('retest_checks_required') or 'retest_assignment' in record:
+        if record['agent'] != 'qa-feature-tester':
+            raise ValueError('Defect retest requires qa-feature-tester')
+        from defect_retest import load_assignment as load_retest_assignment
+        record['workflow'], record['retest_checks_required'] = 'defect_retest', True
+        record['retest_assignment'] = local_path(record.get('retest_assignment'), base)
+        scope, paths = load_retest_assignment(record['retest_assignment'])
+        if (scope['task_id'] != record['task_id'] or set(record['scenario_ids']) !=
+                set(scope['original_scenario_ids'] + scope['regression_scenario_ids'])):
+            raise ValueError('Defect retest differs from the task/scenario assignment')
+        for source_path in sorted(paths):
+            if source_path not in record['inputs']:
+                record['inputs'].append(source_path)
     if record['agent'] == 'qa-stub-builder':
         record['stub_evidence_required'] = True
     if record['agent'] == 'qa-jira-defect-creator':
@@ -444,6 +515,8 @@ def inspect_result(assignment, *, data_context_only=False):
                '--request-id', assignment['request_id'], '--agent', assignment['agent']]
     if assignment.get('self_review_required'):
         command.append('--require-self-review')
+    if assignment.get('retest_assignment'):
+        command.extend(('--retest-assignment', assignment['retest_assignment']))
     if assignment.get('stub_evidence_required'):
         command.extend(('--stub-evidence-base', assignment['artifact_base']))
     if assignment.get('jira_checks_required'):
@@ -497,6 +570,10 @@ def inspect_result(assignment, *, data_context_only=False):
     if current != message:
         raise ValueError('Отчёт изменился во время проверки')
     ready = readiness(message)
+    if assignment.get('retest_assignment'):
+        ready['retest_outcome'] = payload.get('retest', {}).get('outcome')
+        if ready['retest_outcome'] == 'inconclusive':
+            ready.update(complete=False, ready_scenario_ids=[])
     if assignment['agent'] == 'qa-jira-defect-creator':
         ready['jira_publication_verified'] = bool(assignment.get('jira_assignment'))
     if assignment['agent'] == 'qa-test-env-configurator':
@@ -604,7 +681,10 @@ def check_sources(state, dependencies, checked=None, visiting=None, scenario_ids
 
 
 def assign(path, source, base, expected_revision):
-    record = assignment_record(source, base)
+    return mutate(path, expected_revision, _assignment_operation(path, assignment_record(source, base)))
+
+
+def _assignment_operation(path, record):
     if record['agent'] == 'qa-jira-defect-creator':
         record['jira_task_state'] = str(Path(path).resolve())
     def operation(state):
@@ -631,6 +711,12 @@ def assign(path, source, base, expected_revision):
             check_target(state, record)
         if set(record['criterion_ids']) - set(state.get('criteria', {})):
             raise ValueError('criterion_ids: неизвестный критерий задачи')
+        if record.get('retest_checks_required') and not any(
+                slot.get('agent') == 'qa-result-reviewer' and slot.get('scope') == 'defect_retest'
+                for cid in record['criterion_ids']
+                if state['criteria'][cid]['definition']['required']
+                for slot in state['criteria'][cid]['definition'].get('required_reviews', [])):
+            raise ValueError('Defect retest requires an independent defect_retest review criterion')
         answer_sources = check_answers(state, record['questionnaire_ids'])
         for source in answer_sources:
             for name in ('input_path', 'answers_path'):
@@ -644,7 +730,7 @@ def assign(path, source, base, expected_revision):
                                      created_at=now(), result=None, review=None, delivery_id=None,
                                      input_hashes={p: fingerprint(p) for p in record['inputs']})
         return event(state, 'assignment_ready', request_id=rid)
-    return mutate(path, expected_revision, operation)
+    return operation
 
 
 def check_inputs(row):
@@ -657,6 +743,31 @@ def check_inputs(row):
 
 
 def prepare_handoff(path, rid, expected_revision, *, output_path=None):
+    return mutate(path, expected_revision, _handoff_operation(path, rid, output_path))
+
+
+def handoff_output(path, state, output_path):
+    output = Path(output_path).absolute()
+    reserved = {Path(path).resolve(), Path(str(Path(path).resolve()) + '.lock')}
+    for request in state['requests'].values():
+        assignment = request['assignment']
+        reserved.add(Path(assignment['result_path']).resolve())
+        reserved.update(Path(p).resolve() for p in assignment['inputs'])
+    if output.resolve() in reserved:
+        raise ValueError('Handoff output must differ from task state, inputs and result paths')
+    return output
+
+
+def prepare_assignment(path, source, base, expected_revision, *, output_path=None, command):
+    def operation(state):
+        _assignment_operation(path, assignment_record(source, base))(state)
+        if output_path is not None:
+            handoff_output(path, state, output_path)
+        return _handoff_operation(path, source['request_id'], None)(state)
+    return mutate(path, expected_revision, operation, command=command)
+
+
+def _handoff_operation(path, rid, output_path):
     def operation(state):
         row = state['requests'].get(rid)
         if not row or row['status'] != 'queued':
@@ -679,14 +790,7 @@ def prepare_handoff(path, rid, expected_revision, *, output_path=None):
                             'qa-test-automation', 'qa-autotest-reviewer', 'qa-defect-investigator', 'qa-result-reviewer', 'qa-conclusion-reviewer') else None))
         if output_path is None:
             return handoff
-        output = Path(output_path).absolute()
-        reserved = {Path(path).resolve(), Path(str(Path(path).resolve()) + '.lock')}
-        for request in state['requests'].values():
-            assignment = request['assignment']
-            reserved.add(Path(assignment['result_path']).resolve())
-            reserved.update(Path(p).resolve() for p in assignment['inputs'])
-        if output.resolve() in reserved:
-            raise ValueError('Handoff output must differ from task state, inputs and result paths')
+        output = handoff_output(path, state, output_path)
         # Publish before committing dispatching: a failed file write cannot consume
         # the single delivery. The file alone is never proof of a registry commit.
         from qa_files import atomic_bytes
@@ -697,7 +801,7 @@ def prepare_handoff(path, rid, expected_revision, *, output_path=None):
         return dict(task_id=state['task_id'], request_id=rid, status='dispatching',
                     handoff_path=str(output), handoff_sha256=hashlib.sha256(data).hexdigest(),
                     registry_revision=handoff['registry_revision'])
-    return mutate(path, expected_revision, operation)
+    return operation
 
 
 def start_request(path, rid, owner_task_id, delivery_id, expected_revision):
@@ -724,7 +828,7 @@ def start_request(path, rid, owner_task_id, delivery_id, expected_revision):
     return mutate(path, expected_revision, operation)
 
 
-def submit_result(path, rid, expected_revision=None):
+def submit_result(path, rid, expected_revision=None, *, command=None):
     def operation(state):
         row = state['requests'].get(rid)
         if not row or row['status'] not in ('dispatching', 'running', 'reported', 'accepted'):
@@ -739,10 +843,10 @@ def submit_result(path, rid, expected_revision=None):
             return next(e for e in state['events'] if e['kind'] == 'result_ready' and e['request_id'] == rid)
         row.update(status='reported', result=result, reported_at=now())
         return event(state, 'result_ready', request_id=rid, result_path=result['path'])
-    return mutate(path, expected_revision, operation)
+    return mutate(path, expected_revision, operation, command=command)
 
 
-def review_result(path, rid, decision, passed, expected_revision):
+def review_result(path, rid, decision, passed, expected_revision, *, command=None, publish_presentation=True):
     decision = required(decision, 'decision')
     def operation(state):
         row = state['requests'].get(rid)
@@ -759,10 +863,10 @@ def review_result(path, rid, decision, passed, expected_revision):
         row.update(status='accepted' if passed else 'changes_requested',
                    review=dict(status='passed' if passed else 'changes_requested', decision=decision, reviewed_at=now()))
         return event(state, 'result_accepted' if passed else 'changes_requested', request_id=rid)
-    accepted = mutate(path, expected_revision, operation)
+    accepted = mutate(path, expected_revision, operation, command=command)
     # Rendering is a derived artifact, published only after acceptance is durable.
     # A rendering failure remains visible without undoing the content decision.
-    if passed:
+    if passed and publish_presentation:
         row = read_state(path)['requests'][rid]
         if (row['assignment']['agent'] == 'qa-test-plan-writer' and row['result']['event'] == 'plan_ready'
                 and row['assignment'].get('plan_partition', {}).get('mode') != 'group'):
@@ -990,7 +1094,7 @@ def check_assessment(state, definition, source, recheck=False):
     return item
 
 
-def assess_criteria(path, packet, expected_revision):
+def assess_criteria(path, packet, expected_revision, *, command=None):
     if not isinstance(packet, dict) or not isinstance(packet.get('assessments'), list) or not packet['assessments']:
         raise ValueError('Нужен непустой список assessments')
     def operation(state):
@@ -1007,7 +1111,7 @@ def assess_criteria(path, packet, expected_revision):
             assessment = check_assessment(state, state['criteria'][cid]['definition'], source)
             state['criteria'][cid]['assessment'] = dict(assessment, assessed_at=now())
         return event(state, 'criteria_assessed', criterion_ids=sorted(seen))
-    return mutate(path, expected_revision, operation)
+    return mutate(path, expected_revision, operation, command=command)
 
 
 def matching_automation_review(state, row, author_result):
@@ -1031,7 +1135,7 @@ def matching_automation_review(state, row, author_result):
         return False
 
 
-def finish_task(path, outcome, decision, expected_revision):
+def finish_task(path, outcome, decision, expected_revision, *, command=None):
     if outcome not in ('passed', 'defect_confirmed', 'not_reproduced', 'expected_behavior', 'inconclusive', 'not_applicable'):
         raise ValueError('Неизвестный qa_outcome')
     decision = required(decision, 'decision')
@@ -1053,6 +1157,20 @@ def finish_task(path, outcome, decision, expected_revision):
             result = inspect_result(row['assignment'])
             if result['artifact_hashes'] != row['result']['artifact_hashes']:
                 raise ValueError('Принятый результат изменился')
+            if row['assignment'].get('retest_assignment'):
+                retest_outcome = result['readiness'].get('retest_outcome')
+                if not result['readiness']['complete'] or retest_outcome == 'inconclusive':
+                    raise ValueError('Retest scope has unresolved conditions; completion is blocked')
+                if outcome == 'passed' and retest_outcome != 'fix_verified':
+                    raise ValueError('Retest cannot finish as passed when defect or regression is reproduced')
+                if not any(
+                        criterion['definition']['required']
+                        and any(slot['agent'] == 'qa-result-reviewer' and slot['scope'] == 'defect_retest'
+                                for slot in criterion['definition'].get('required_reviews', []))
+                        and criterion['assessment'] and criterion['assessment']['status'] == 'verified'
+                        and row['assignment']['request_id'] in criterion['assessment']['request_ids']
+                        for cid, criterion in state['criteria'].items() if cid in row['assignment']['criterion_ids']):
+                    raise ValueError('Retest requires a verified independently reviewed criterion for this result')
             if result['event'] in ('jira_defect_created', 'jira_duplicate_found'):
                 check_readiness(result, [], None)
             if result['event'] in ('blocked', 'coverage_ready', 'changes_requested') or result['event'].startswith('needs_') or result['event'].endswith('_partial'):
@@ -1077,7 +1195,7 @@ def finish_task(path, outcome, decision, expected_revision):
             raise ValueError('Остались вопросы «Пока не знаю»')
         state.update(execution_status='completed', qa_outcome=outcome, completion_decision=decision, completed_at=now())
         return event(state, 'task_completed', qa_outcome=outcome)
-    return mutate(path, expected_revision, operation)
+    return mutate(path, expected_revision, operation, command=command)
 
 
 def wait_events(path, after=0, timeout=60):

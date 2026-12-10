@@ -10,6 +10,12 @@ def prepared_response(fault=None):
         rows.append({'id': 12, 'status': 'new', 'owner': 'alice'})
     elif fault == 'owner':
         rows.append({'id': 13, 'status': 'paid', 'owner': 'bob'})
+    elif fault == 'missing':
+        rows[0]['id'] = 14
+    elif fault == 'empty':
+        rows.clear()
+    elif fault == 'duplicate':
+        rows.append(dict(rows[0]))
     elif fault is not None:
         raise ValueError('Unknown synthetic fault')
     return rows
@@ -21,6 +27,7 @@ class PaidFilterTest(unittest.TestCase):
         self.assertIn(11, [row['id'] for row in rows], 'missing own paid order')
         self.assertTrue(all(row['status'] == 'paid' for row in rows), 'unexpected order status')
         self.assertTrue(all(row['owner'] == 'alice' for row in rows), 'foreign order owner')
+        self.assertCountEqual([11], [row['id'] for row in rows], 'unexpected order ids or duplicates')
 
 
 if __name__ == '__main__':

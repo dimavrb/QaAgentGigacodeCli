@@ -1,7 +1,7 @@
 # Профиль GIGACODE и проектная установка
 
 С 2.3.13 основной способ подключения — [PROJECT_INSTALLATION.md](PROJECT_INSTALLATION.md).
-Пакет содержит 14 ролей, 6 skills и пять команд: /qa, /qa:init, /qa:doctor,
+Пакет содержит 14 ролей, 7 skills и пять команд: /qa, /qa:init, /qa:doctor,
 /qa:tasks, /qa:resume. Собственный QA MCP-сервер удалён; операции выполняются
 локальными скриптами внутри проекта.
 

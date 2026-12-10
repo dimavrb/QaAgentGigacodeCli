@@ -17,18 +17,56 @@ from qa_project import CONTEXT, initialize
 from extension_resources import sync_resources
 
 
-def copy_package(source, destination):
+def copy_package(source, destination, *, synthetic_tests=False):
+    """Keep production files intact; update fixtures need only one test-tree member.
+
+    Real archive/install tests use the default and still copy the entire distribution.
+    """
     destination.mkdir(parents=True, exist_ok=True)
     for relative in ROOT_FILES:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / relative, target)
     for tree in TREES:
+        if tree == 'tests' and synthetic_tests:
+            target = destination / tree
+            target.mkdir(parents=True, exist_ok=True)
+            (target / 'release_fixture.py').write_text(
+                '"""Synthetic release member; not the source test suite."""\nVALUE = 1\n')
+            continue
         shutil.copytree(source / tree, destination / tree, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(*SKIP, '*.pyc', '*.pyo'))
 
 
 class UpdateFixture:
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seed_temporary = tempfile.TemporaryDirectory(prefix='qa-update-seeds-')
+        cls.addClassCleanup(cls.seed_temporary.cleanup)
+        cls.release_seeds = {}
+
+    def release_seed(self, native_ci):
+        cls = type(self)
+        if native_ci not in cls.release_seeds:
+            seed = Path(cls.seed_temporary.name).resolve() / ('native' if native_ci else 'regular')
+            author, remote, source, installed = (seed / name for name in ('author', 'remote.git', 'source', 'installed'))
+            copy_package(ROOT, author, synthetic_tests=True)
+            if native_ci:
+                # This remains a labelled local CI fixture, never a GitHub/network check.
+                ci_fixture = author / 'scripts/qa_release.py'
+                ci_fixture.write_text(ci_fixture.read_text() + '\n# Local CI fixture\ndef ci_passed(commit): return True\n')
+            self.command('git', 'init', '-b', 'main', str(author))
+            self.git(author, 'config', 'user.name', 'QA fixture')
+            self.git(author, 'config', 'user.email', 'fixture@example.invalid')
+            self.git(author, 'add', '.')
+            self.git(author, 'commit', '-m', 'fixture base')
+            self.command('git', 'clone', '--no-hardlinks', '--bare', str(author), str(remote))
+            self.command('git', 'clone', '--no-hardlinks', str(remote), str(source))
+            copy_package(source, installed)
+            cls.release_seeds[native_ci] = seed
+        return cls.release_seeds[native_ci]
+
     def set_up_update_fixture(self, *, native_ci=False):
         environment_patch = patch.dict(os.environ, {
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
@@ -47,19 +85,12 @@ class UpdateFixture:
         self.project = self.root / 'product'
         self.state = self.root / 'profile'
         self.project.mkdir()
-        copy_package(ROOT, self.author)
-        if native_ci:
-            # Native launcher integration uses a labelled local CI fixture, never GitHub/network.
-            ci_fixture = self.author / 'scripts/qa_release.py'
-            ci_fixture.write_text(ci_fixture.read_text() + '\n# Local CI fixture\ndef ci_passed(commit): return True\n')
-        self.command('git', 'init', '-b', 'main', str(self.author))
-        self.git(self.author, 'config', 'user.name', 'QA fixture')
-        self.git(self.author, 'config', 'user.email', 'fixture@example.invalid')
-        self.git(self.author, 'add', '.')
-        self.git(self.author, 'commit', '-m', 'fixture base')
-        self.command('git', 'clone', '--no-hardlinks', '--bare', str(self.author), str(self.remote))
-        self.command('git', 'clone', '--no-hardlinks', str(self.remote), str(self.source))
-        copy_package(self.source, self.installed)
+        seed = self.release_seed(native_ci)
+        # No hardlinks or shared writable repositories: edits/pushes stay in this case.
+        for name, target in [('author', self.author), ('remote.git', self.remote),
+                             ('source', self.source), ('installed', self.installed)]:
+            shutil.copytree(seed / name, target)
+        self.git(self.source, 'remote', 'set-url', 'origin', str(self.remote))
         initialize(self.project, self.installed)
         (self.project / CONTEXT).write_text('Preserved application context')
         evidence = self.project / '.qa-agent/artifacts/result.json'

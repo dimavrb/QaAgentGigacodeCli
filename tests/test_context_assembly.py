@@ -61,6 +61,19 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn('docs/REVIEW_EXECUTION.md',cb.profile(role,dict(gateway_policy={'tools':{}}))['documents'])
         self.assertIn('docs/REVIEW_DISCUSSION.md',cb.profile(dict(role,review_discussion={'round':1}),{})['documents'])
 
+    def test_full_autotest_quality_standard_reaches_author_and_reviewer(self):
+        name = 'docs/AUTOTEST_QUALITY.md'
+        for role in ('qa-test-automation', 'qa-autotest-reviewer'):
+            for mode in ('compact', 'full'):
+                with self.subTest(role=role, mode=mode):
+                    profile = cb.profile(dict(agent=role), dict(context_mode=mode))
+                    self.assertIn(name, profile['documents'])
+                    hashes = {path: exchange.fingerprint(ROOT / path)
+                              for path in profile['documents']}
+                    step = dict(context_profile=profile, instruction_hashes=hashes,
+                                context_builder_sha256=exchange.fingerprint(Path(cb.__file__)))
+                    self.assertEqual((ROOT / name).read_text(), cb.snapshots(step)[name])
+
     def test_manual_case_workflow_is_delivered_to_bare_planner_and_reviewer(self):
         required={'docs/TEST_CASE_SELECTION.md','docs/TEST_CASE_STYLE.md',
                   '.gigacode/skills/qa-test-cases/SKILL.md',

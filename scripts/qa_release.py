@@ -15,6 +15,35 @@ from qa_project import package_info
 ENTRYPOINTS = ('qa_start', 'qa_project', 'qa_project_agents', 'qa_recover')
 
 
+def module_path(root, name):
+    relative = Path(*name.split('.'))
+    for base in (root / 'scripts', root):
+        for candidate in (base / relative.with_suffix('.py'), base / relative / '__init__.py'):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def import_dependencies(node, name, path):
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    if node.level:
+        package = name if path.name == '__init__.py' else name.rpartition('.')[0]
+        parts = package.split('.') if package else []
+        if node.level > len(parts):
+            raise ValueError(f'invalid relative import in {name}')
+        prefix = '.'.join(parts[:len(parts) - node.level + 1])
+        module = prefix + ('.' + node.module if node.module else '')
+    else:
+        module = node.module or ''
+    imports = [module] if module else []
+    if node.level and node.module is None:
+        imports.extend(module + '.' + alias.name for alias in node.names)
+    return imports
+
+
 def ci_passed(commit):
     url = ('https://api.github.com/repos/dimavrb/QaAgentGigacodeCli/actions/workflows/ci.yml/runs'
            f'?head_sha={commit}&event=push&per_page=20')
@@ -61,7 +90,8 @@ def unpack(archive, destination):
 
 def validate(root):
     info = package_info(root)
-    if (info['agent_count'] < 14 or info['skill_count'] < 6 or
+    expected_skills = 7 if tuple(map(int, info['package_version'].split('.'))) >= (2, 3, 25) else 6
+    if (info['agent_count'] < 14 or info['skill_count'] < expected_skills or
             not {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands'])):
         raise ValueError('candidate is missing required agents, skills or commands')
     scripts = root / 'scripts'
@@ -73,23 +103,30 @@ def validate(root):
     pending, checked = list(ENTRYPOINTS), set()
     if (scripts / 'qa_install.py').is_file():
         pending.extend(('qa_install', 'qa_task_create'))
+    if (scripts / 'qa.py').is_file():
+        pending.append('qa')
     while pending:
         name = pending.pop()
         if name in checked:
             continue
         checked.add(name)
-        path = scripts / (name + '.py')
+        path = module_path(root, name)
         if path not in trees:
             raise ValueError(f'missing launcher dependency: {name}')
         for node in ast.walk(trees[path]):
-            imports = ([alias.name.split('.')[0] for alias in node.names] if isinstance(node, ast.Import)
-                       else [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.module else [])
-            for dependency in imports:
-                if dependency in sys.stdlib_module_names:
+            for dependency in import_dependencies(node, name, path):
+                if dependency.split('.')[0] in sys.stdlib_module_names:
                     continue
-                if not (scripts / (dependency + '.py')).is_file():
+                dependency_path = module_path(root, dependency)
+                if dependency_path is None:
                     raise ValueError(f'missing launcher dependency: {dependency}')
                 pending.append(dependency)
+                parts = dependency.split('.')
+                pending.extend('.'.join(parts[:i]) for i in range(1, len(parts))
+                               if module_path(root, '.'.join(parts[:i])) is not None)
+                if isinstance(node, ast.ImportFrom):
+                    pending.extend(dependency + '.' + alias.name for alias in node.names
+                                   if module_path(root, dependency + '.' + alias.name) is not None)
     with tempfile.TemporaryDirectory(prefix='qa-release-manifest-') as temporary:
         archive = build_package(root, Path(temporary).resolve(), date.today().isoformat())
         with zipfile.ZipFile(archive) as bundle:
@@ -112,6 +149,13 @@ def probe(root, runner):
             ' import qa_install,qa_task_create\n'
             'if (root/"scripts/qa_project_update.py").is_file():\n'
             ' import qa_project_update\n'
+            'if (root/"scripts/qa.py").is_file():\n'
+            ' sys.path.insert(0,str(root))\n'
+            ' import qa\n'
+            ' with contextlib.redirect_stdout(io.StringIO()):\n'
+            '  try: qa.main(["--help"])\n'
+            '  except SystemExit as exc:\n'
+            '   if exc.code: raise\n'
             'info=package_info(root); '
             'print(json.dumps(info))')
     result = runner([sys.executable, '-I', '-B', '-c', code, str(root)], cwd=root, timeout=20)

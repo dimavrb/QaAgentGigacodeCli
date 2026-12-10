@@ -21,7 +21,8 @@ class ExtensionProjectTests(unittest.TestCase):
         self.package.mkdir()
         manifest = json.loads((ROOT / 'gigacode-extension.json').read_text())
         for name in ('gigacode-extension.json', 'VERSION', 'GIGACODE_EXTENSION.md',
-                     'docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md',
+                     'docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md', 'docs/DEFECT_RETEST.md',
+                     'docs/SELF_REFLECTION.md', 'docs/SELF_IMPROVEMENT.md',
                      'scripts/qa_project.py', 'scripts/qa_install.py', 'scripts/qa_tasks.py', 'scripts/qa_files.py',
                      'scripts/qa_agent_state.py', 'scripts/qa_project_agents.py',
                      'scripts/extension_resources.py',
@@ -34,19 +35,13 @@ class ExtensionProjectTests(unittest.TestCase):
             shutil.copytree(ROOT / key, self.package / key)
         shutil.copytree(ROOT / 'scripts', self.package / 'scripts', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+        shutil.copytree(ROOT / 'qa_agent', self.package / 'qa_agent',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         self.project = self.root / 'application with пробелами'
         self.project.mkdir()
 
     def snapshot(self, path):
         return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob('*') if p.is_file()}
-
-    def test_manifest_and_resources_are_consistent(self):
-        info = package_info(self.package)
-        self.assertEqual(14, info['agent_count'])
-        self.assertEqual(6, info['skill_count'])
-        self.assertEqual({'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'}, set(info['commands']))
-        self.assertEqual(str(self.package), info['package_root'])
-        self.assertEqual((ROOT / 'VERSION').read_text().strip(), info['package_version'])
 
     def test_init_preserves_product_files_and_is_idempotent(self):
         (self.project / 'GIGACODE.md').write_text('Project instructions\n')

@@ -21,6 +21,22 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
             self._testMethodName == 'test_launcher_reexecutes_new_code_refreshes_binding_and_forwards_cli_args'))
 
     def test_fast_forward_activation_and_binding_preserve_project(self):
+        # Current -> offline -> updated shares one fixture and keeps each assertion.
+        with self.subTest(state='current'):
+            self.assertEqual('up_to_date', self.apply()['status'])
+            self.assertEqual([], self.calls)
+        with self.subTest(state='offline'):
+            original_git = updater.git
+            def offline(source, *arguments):
+                if arguments[0] == 'fetch':
+                    raise updater.UpdateError('fixture network unavailable')
+                return original_git(source, *arguments)
+            with patch('qa_auto_update.git', side_effect=offline):
+                result = self.apply()
+            self.assertEqual('offline_cached', result['status'])
+            self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+            self.assertEqual([], self.calls)
+            self.assert_project_preserved()
         target = self.publish()
         result = self.apply()
         self.assertEqual('updated', result['status'])
@@ -31,23 +47,6 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
         self.assertIsNone(updater.load_state(self.state)['pending'])
         self.assert_project_preserved()
 
-    def test_up_to_date_never_calls_extension_update(self):
-        self.assertEqual('up_to_date', self.apply()['status'])
-        self.assertEqual([], self.calls)
-
-    def test_offline_uses_unchanged_cached_installation(self):
-        original_git = updater.git
-        def offline(source, *arguments):
-            if arguments[0] == 'fetch':
-                raise updater.UpdateError('fixture network unavailable')
-            return original_git(source, *arguments)
-        with patch('qa_auto_update.git', side_effect=offline):
-            result = self.apply()
-        self.assertEqual('offline_cached', result['status'])
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
-        self.assertEqual([], self.calls)
-        self.assert_project_preserved()
-
     def test_dirty_source_is_not_reset(self):
         self.publish()
         (self.source / 'README.md').write_text('Uncommitted local adaptation')
@@ -56,17 +55,18 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
         self.assertEqual('Uncommitted local adaptation', (self.source / 'README.md').read_text())
         self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
 
-    def test_wrong_origin_is_rejected_without_leaking_credentials(self):
-        self.git(self.source, 'remote', 'set-url', 'origin', 'https://credential@example.invalid/private')
-        with self.assertRaisesRegex(updater.UpdateError, 'authorized QA repository') as error:
-            self.apply()
-        self.assertNotIn('credential', str(error.exception))
-
-    def test_wrong_branch_is_not_switched(self):
-        self.git(self.source, 'switch', '-c', 'feature')
-        with self.assertRaisesRegex(updater.UpdateError, 'main branch'):
-            self.apply()
-        self.assertEqual('feature', self.git(self.source, 'symbolic-ref', '--short', 'HEAD'))
+    def test_wrong_origin_and_branch_are_rejected_without_credential_leak(self):
+        with self.subTest(gate='origin'):
+            self.git(self.source, 'remote', 'set-url', 'origin', 'https://credential@example.invalid/private')
+            with self.assertRaisesRegex(updater.UpdateError, 'authorized QA repository') as error:
+                self.apply()
+            self.assertNotIn('credential', str(error.exception))
+            self.git(self.source, 'remote', 'set-url', 'origin', str(self.remote))
+        with self.subTest(gate='branch'):
+            self.git(self.source, 'switch', '-c', 'feature')
+            with self.assertRaisesRegex(updater.UpdateError, 'main branch'):
+                self.apply()
+            self.assertEqual('feature', self.git(self.source, 'symbolic-ref', '--short', 'HEAD'))
 
     def test_diverged_local_branch_is_not_rewritten(self):
         self.publish()
@@ -94,43 +94,68 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
         self.assertEqual('deferred_installed_changes', self.apply()['status'])
         self.assertEqual('Local installed adaptation', (self.installed / 'README.md').read_text())
         self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+        (self.installed / 'README.md').write_bytes((self.source / 'README.md').read_bytes())
+        for relative in ('.gigacode/agents/local-agent.md', 'agents/local-agent.md',
+                         'skills/local-skill/SKILL.md', 'commands/local-command.md'):
+            with self.subTest(relative=relative):
+                target = self.installed / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('Local resource')
+                self.assertEqual('deferred_installed_changes', self.apply()['status'])
+                self.assertEqual('Local resource', target.read_text())
+                self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+                target.unlink()
 
-    def test_active_managed_task_defers_update_before_fetch(self):
+    def test_active_work_unknown_state_and_shared_session_prevent_update(self):
         self.publish()
         directory = self.project / '.qa-agent-state'
         directory.mkdir()
-        (directory / 'task.json').write_text(json.dumps({'execution_status': 'waiting', 'active_request_ids': []}))
-        self.assertEqual('deferred_active_work', self.apply()['status'])
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'origin/main'))
-        self.assertEqual([], self.calls)
+        task = directory / 'task.json'
+        with self.subTest(gate='managed_task'):
+            try:
+                task.write_text(json.dumps({'execution_status': 'waiting', 'active_request_ids': []}))
+                self.assertEqual('deferred_active_work', self.apply()['status'])
+                self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'origin/main'))
+                self.assertEqual([], self.calls)
+            finally:
+                task.unlink(missing_ok=True)
+        with self.subTest(gate='unknown_task_state'):
+            try:
+                task.write_text('broken json')
+                with self.assertRaises(ValueError):
+                    self.apply()
+                self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+            finally:
+                task.unlink(missing_ok=True)
+        with self.subTest(gate='unmanaged_cli'):
+            self.assertEqual('deferred_active_work', self.apply(process_check=lambda: True)['status'])
+            self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+        with self.subTest(gate='shared_session'):
+            with updater.SessionLock(self.state) as first:
+                first.share()
+                with updater.SessionLock(self.state) as second:
+                    self.assertFalse(second.exclusive)
+                    result = updater.update(self.source, self.project, self.installed, 'fake', second)
+                    self.assertEqual('deferred_session', result['status'])
+            self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+        with self.subTest(gate='other_registered_project'):
+            other = self.root / 'other-app'
+            other.mkdir()
+            updater.register_project(self.state, other)
+            other_state = other / '.qa-agent-state'
+            other_state.mkdir()
+            (other_state / 'execution.json').write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'running'}))
+            self.assertEqual('deferred_active_work', self.apply()['status'])
+            self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
 
-    def test_unmanaged_cli_process_defers_update(self):
-        self.publish()
-        self.assertEqual('deferred_active_work', self.apply(process_check=lambda: True)['status'])
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
 
-    def test_shared_session_lock_prevents_updates(self):
-        self.publish()
-        with updater.SessionLock(self.state) as first:
-            first.share()
-            with updater.SessionLock(self.state) as second:
-                self.assertFalse(second.exclusive)
-                result = updater.update(self.source, self.project, self.installed, 'fake', second)
-                self.assertEqual('deferred_session', result['status'])
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
+
 
     def test_exclusive_update_lock_does_not_wait_forever(self):
         with updater.SessionLock(self.state):
             with self.assertRaisesRegex(updater.UpdateError, 'another updater'):
                 updater.SessionLock(self.state).acquire()
 
-    def test_unknown_managed_state_blocks_instead_of_ignoring_it(self):
-        directory = self.project / '.qa-agent-state'
-        directory.mkdir()
-        (directory / 'task.json').write_text('broken json')
-        with self.assertRaises(ValueError):
-            self.apply()
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
 
     def test_failed_activation_keeps_intent_and_next_launch_repairs_it(self):
         target = self.publish()
@@ -222,17 +247,6 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
             updater.configure(self.project, self.author, self.installed)
         self.assert_project_preserved()
 
-    def test_active_work_in_another_registered_project_defers_update(self):
-        other = self.root / 'other-app'
-        other.mkdir()
-        self.state.mkdir()
-        updater.register_project(self.state, other)
-        directory = other / '.qa-agent-state'
-        directory.mkdir()
-        (directory / 'execution.json').write_text(json.dumps({'plan': {}, 'steps': {}, 'status': 'running'}))
-        self.publish()
-        self.assertEqual('deferred_active_work', self.apply()['status'])
-        self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
 
     def test_missing_cli_update_command_does_not_advance_source(self):
         self.publish()
@@ -261,19 +275,6 @@ class AutoUpdateTests(UpdateFixture, unittest.TestCase):
         self.assertIsNotNone(updater.load_state(self.state)['pending'])
         self.assertEqual(self.base_version, json.loads((self.project / CONFIG).read_text())['package_version'])
         self.assert_project_preserved()
-
-    def test_extra_installed_agent_is_not_silently_left_after_update(self):
-        self.publish()
-        for relative in ('.gigacode/agents/local-agent.md', 'agents/local-agent.md',
-                         'skills/local-skill/SKILL.md', 'commands/local-command.md'):
-            with self.subTest(relative=relative):
-                target = self.installed / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text('Local resource')
-                self.assertEqual('deferred_installed_changes', self.apply()['status'])
-                self.assertEqual('Local resource', target.read_text())
-                self.assertEqual(self.base, self.git(self.source, 'rev-parse', 'HEAD'))
-                target.unlink()
 
     def test_remote_symlink_is_rejected_before_changing_source(self):
         (self.author / 'scripts/outside.py').symlink_to('/tmp/external.py')

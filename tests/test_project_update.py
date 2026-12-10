@@ -21,13 +21,19 @@ class ProjectUpdateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.info, cls.files = qa_install.source_files(ROOT)
+        cls.seed_temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.seed_temporary.cleanup)
+        cls.seed_project = Path(cls.seed_temporary.name).resolve() / 'installed-project'
+        cls.seed_project.mkdir()
+        # The real installer runs once; every case gets independent writable copies.
+        with patch('qa_install.ensure_idle'):
+            qa_install.install(cls.seed_project, ROOT, apply=True)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
-        self.project = self.base / 'product with пробелами'; self.project.mkdir()
-        with patch('qa_install.ensure_idle'):
-            qa_install.install(self.project, ROOT, apply=True)
+        self.project = self.base / 'product with пробелами'
+        shutil.copytree(self.seed_project, self.project)
         self.package = self.project / qa_install.PACKAGE
         self.current = qa_install.binding(self.project)
         self.next_version = '.'.join(map(str, [*map(int, self.info['package_version'].split('.')[:2]),

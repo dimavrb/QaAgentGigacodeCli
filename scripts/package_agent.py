@@ -17,7 +17,17 @@ ROOT_FILES = ('.gitignore', 'VERSION', 'CHANGELOG.md', 'README.md', 'GIGACODE.md
               'gigacode-extension.json', 'GIGACODE_EXTENSION.md',
               '.gigacode/settings.json', '.gigacode/playwright.config.json')
 TREES = ('.gigacode/agents', '.gigacode/commands', '.gigacode/skills',
-         *RESOURCE_TREES, 'docs', 'examples', 'scripts', 'tests')
+         *RESOURCE_TREES, 'docs', 'examples', 'scripts', 'tests', 'qa_agent')
+APPLICATION_FILES = ('qa_agent/__init__.py', 'qa_agent/_compat.py', 'qa_agent/application.py',
+                     'qa_agent/capabilities.py', 'qa_agent/cli.py')
+RETEST_FILES = ('scripts/defect_retest.py', 'docs/DEFECT_RETEST.md')
+REFLECTION_FILES = ('qa_agent/reflection.py', 'docs/SELF_REFLECTION.md')
+LEARNING_FILES = ('qa_agent/experiments.py', 'qa_agent/lessons.py', 'docs/SELF_IMPROVEMENT.md')
+POSTGRES_FILES = tuple(prefix + 'postgres-query/' + name
+                       for prefix in ('.gigacode/skills/', 'skills/')
+                       for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/psql_read.py',
+                                    'references/catalog.sql', 'references/connection-and-memory.md',
+                                    'references/operations.md'))
 SKIP = {'__pycache__', '.DS_Store', '.git', '.idea', '.venv', 'node_modules'}
 
 
@@ -50,10 +60,25 @@ def verify_archive(archive: Path) -> dict:
                 raise ValueError(f'Manifest mismatch: {name}')
         if set(names) != expected:
             raise ValueError('Archive contents differ from manifest')
+        if ('qa-agent/scripts/qa.py' in names
+                and not all('qa-agent/' + name in names for name in APPLICATION_FILES)):
+            raise ValueError('Archive is missing QA application modules')
         if bundle.read('qa-agent/VERSION').decode().strip() != manifest['version']:
             raise ValueError('VERSION differs from manifest')
         if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', manifest['version']):
             raise ValueError('Invalid release version')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 21):
+            if not all('qa-agent/' + name in names for name in RETEST_FILES):
+                raise ValueError('Archive is missing defect retest resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 22):
+            if not all('qa-agent/' + name in names for name in REFLECTION_FILES):
+                raise ValueError('Archive is missing reflection resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 24):
+            if not all('qa-agent/' + name in names for name in LEARNING_FILES):
+                raise ValueError('Archive is missing experiment/lesson resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 25):
+            if not all('qa-agent/' + name in names for name in POSTGRES_FILES):
+                raise ValueError('Archive is missing PostgreSQL skill resources')
         if 'qa-agent/gigacode-extension.json' in names:
             extension = json.loads(bundle.read('qa-agent/gigacode-extension.json'))
             if extension.get('name') != 'qa-agent' or extension.get('version') != manifest['version']:
@@ -84,6 +109,8 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
     files = [root / name for name in ROOT_FILES]
     for tree in TREES:
         directory = root / tree
+        if tree == 'qa_agent' and not directory.exists() and not (root / 'scripts/qa.py').exists():
+            continue  # Existing archives can still be verified with their original layout.
         # Trusted validation can still inspect releases predating native exports.
         if tree in RESOURCE_TREES and not native_layout(version) and not directory.exists():
             continue
@@ -103,6 +130,16 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
             raise ValueError(f'Missing or symlinked package file: {path}')
         entries[path.relative_to(root).as_posix()] = path.read_bytes()
     extension = json.loads(entries['gigacode-extension.json'])
+    if 'scripts/qa.py' in entries and not all(name in entries for name in APPLICATION_FILES):
+        raise ValueError('Package is missing QA application modules')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 21) and not all(name in entries for name in RETEST_FILES):
+        raise ValueError('Package is missing defect retest resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 22) and not all(name in entries for name in REFLECTION_FILES):
+        raise ValueError('Package is missing reflection resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 24) and not all(name in entries for name in LEARNING_FILES):
+        raise ValueError('Package is missing experiment/lesson resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 25) and not all(name in entries for name in POSTGRES_FILES):
+        raise ValueError('Package is missing PostgreSQL skill resources')
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

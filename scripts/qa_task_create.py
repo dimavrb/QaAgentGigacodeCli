@@ -12,7 +12,7 @@ import sys
 from qa_files import atomic_text, directory, project_lock
 from qa_project import CONFIG, package_info, read_binding
 from qa_tasks import MAX_ENTRIES, MAX_STATE_BYTES, TASKS, identifier, project_path, read_snapshot, scan, snapshot_summary
-from task_exchange import new_task_state
+from task_exchange import new_task_state, command_reply, record_command, write_command_state, now
 
 
 @contextmanager
@@ -39,7 +39,7 @@ def registry_lock(project, relative):
             os.close(descriptor)
 
 
-def task_create(project_root, task_id, title, criteria):
+def task_create(project_root, task_id, title, criteria, *, command=None):
     project, task_id = project_path(project_root), identifier(task_id)
     if task_id != task_id.strip():
         raise ValueError('task_id must not contain surrounding whitespace')
@@ -49,10 +49,15 @@ def task_create(project_root, task_id, title, criteria):
         raise ValueError('criteria must be an agreed schema_version=1 packet')
     # Validate all criteria before creating even a directory or lock file.
     proposed = new_task_state(task_id, title, criteria)
+    relative = TASKS / task_id / 'task.json'
+    def receipt(state, status):
+        return dict(revision=state['revision'], result=dict(task_id=task_id,
+                    state_path=str(project / relative), status=status, execution_started=False))
+    if command is not None:
+        record_command(proposed, command, receipt(proposed, 'created'))
     payload = json.dumps(proposed, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
     if len(payload.encode('utf-8')) > MAX_STATE_BYTES:
         raise ValueError('initial task state exceeds the supported 4 MiB limit')
-    relative = TASKS / task_id / 'task.json'
     info = package_info()
     with project_lock(project):
         binding = read_binding(project / CONFIG, project)
@@ -84,14 +89,25 @@ def task_create(project_root, task_id, title, criteria):
             except FileNotFoundError:
                 created = atomic_text(project / relative, payload, replace=False)
                 state, sha = read_snapshot(project, relative)
-            summary = snapshot_summary(state, project, relative, sha)
-            if (state['task_id'] != task_id or state['title'] != proposed['title']
+            saved_reply = command_reply(state, command) if command is not None else None
+            if saved_reply is None and (state['task_id'] != task_id or state['title'] != proposed['title']
                     or state.get('acceptance_mode') != 'criteria'
                     or {key: row['definition'] for key, row in state.get('criteria', {}).items()}
                     != {key: row['definition'] for key, row in proposed['criteria'].items()}):
                 raise ValueError('existing task identity or criteria differ; inspect qa_tasks.py get before changing scope')
-    return {'status': 'created' if created else 'existing', 'project_root': str(project), 'task': summary,
-            'execution_started': False, 'external_systems_configured': False}
+            if command is not None and saved_reply is None:
+                state['revision'] += 1
+                state['updated_at'] = now()
+                saved_reply = receipt(state, 'existing')
+                record_command(state, command, saved_reply)
+                write_command_state(project / relative, state)
+                state, sha = read_snapshot(project, relative)
+            summary = snapshot_summary(state, project, relative, sha)
+    result = {'status': 'created' if created else 'existing', 'project_root': str(project), 'task': summary,
+              'execution_started': False, 'external_systems_configured': False}
+    if command is not None:
+        result['command_receipt'] = saved_reply
+    return result
 
 
 def main():

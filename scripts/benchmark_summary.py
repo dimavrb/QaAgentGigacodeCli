@@ -142,9 +142,11 @@ def build_summary(run_directory, *, session_id, candidate=None, calibration_path
         if not left['stage_closed'] or not right['stage_closed']:
             raise ValueError('comparison requires closed, file-validated evaluation stages')
         assert_same_runtime(left_run, right_run)
-        permitted = {'model_requested', 'self_review', 'check_quality', 'profile_skills', 'agent_version'}
+        permitted = {'model_requested', 'self_review', 'check_quality', 'profile_skills', 'agent_version', 'experience'}
         if changed_dimension not in permitted:
             raise ValueError('comparison requires one declared changed_dimension')
+        if changed_dimension != 'experience' and left_run.get('experiment') != right_run.get('experiment'):
+            raise ValueError('Experimental experience requires its own comparison route')
         for key in ('suite_sha256', 'repeats', 'model_requested',
                     'self_review', 'check_quality', 'profile_skills', 'agent_version', 'memory', 'mode', 'max_wall_time', 'measurement_kind'):
             if key != changed_dimension and (key not in left_run or key not in right_run or left_run[key] != right_run[key]):

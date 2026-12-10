@@ -1,0 +1,4 @@
+interface:
+  display_name: "PostgreSQL Query"
+  short_description: "SQL через psql с картой БД и подтверждением изменений"
+  default_prompt: "Используй $postgres-query: настрой подключение при первом вызове, составь карту БД и выполни читающий запрос; изменения сначала покажи для подтверждения."

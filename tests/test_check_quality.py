@@ -233,24 +233,55 @@ class ReviewCycleTests(unittest.TestCase):
         exchange.finish_task(self.registry,'passed','Synthetic artifact accepted',None)
         self.assertEqual('completed',exchange.read_state(self.registry)['execution_status'])
 
-    def test_strong_assert_does_not_trigger_unnecessary_correction(self):
-        state=self.accepted('strong')
-        self.assertEqual(0,state['round'])
-        self.assertEqual(3,len(state['children']))
+    def test_strong_review_acceptance_rejects_missing_stale_and_nonindependent_proof(self):
+        state = self.accepted('strong')
+        self.assertEqual(0, state['round'])
+        self.assertEqual(3, len(state['children']))
+        original_registry = self.registry.read_bytes()
+        with self.subTest(check='missing_second_review'):
+            with self.assertRaisesRegex(ValueError, 'missing independent'):
+                self.assess(state, [state['result_request_id'], state['review_request_ids'][0]])
+            self.assertEqual(original_registry, self.registry.read_bytes())
+        with self.subTest(check='same_owner'):
+            registry = exchange.read_state(self.registry)
+            first, second = state['review_request_ids']
+            registry['requests'][second]['owner_task_id'] = registry['requests'][first]['owner_task_id']
+            try:
+                exchange.atomic_write(self.registry, registry)
+                with self.assertRaisesRegex(ValueError, 'missing independent'):
+                    self.assess(state)
+            finally:
+                self.registry.write_bytes(original_registry)
+        registry = exchange.read_state(self.registry)
+        with self.subTest(check='changed_target'):
+            message = json.loads(Path(registry['requests'][state['result_request_id']]['result']['path']).read_text())
+            target = Path(message['payload']['changed_files'][0])
+            original = target.read_bytes()
+            try:
+                target.write_text('Changed after independent review')
+                with self.assertRaises(ValueError):
+                    self.assess(state)
+            finally:
+                target.write_bytes(original)
+        with self.subTest(check='changed_nested_proof'):
+            row = registry['requests'][state['review_request_ids'][0]]
+            message = json.loads(Path(row['result']['path']).read_text())
+            proof = message['payload']['checks'][0]['evidence'][0]
+            self.assertIn(proof, row['result']['artifact_hashes'])
+            path = Path(proof)
+            original = path.read_bytes()
+            try:
+                path.write_text('Changed reviewer observation')
+                with self.assertRaises(ValueError):
+                    self.assess(state)
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(original_registry, self.registry.read_bytes())
+        self.assess(state)
+        exchange.finish_task(self.registry, 'passed', 'Independent proof and counterexamples checked', None)
 
-    def test_missing_second_review_cannot_verify_criterion(self):
-        state=self.accepted('strong')
-        with self.assertRaisesRegex(ValueError,'missing independent'):
-            self.assess(state,[state['result_request_id'],state['review_request_ids'][0]])
 
-    def test_same_owner_cannot_fill_two_required_directions(self):
-        state=self.accepted('strong')
-        registry=exchange.read_state(self.registry)
-        first,second=state['review_request_ids']
-        registry['requests'][second]['owner_task_id']=registry['requests'][first]['owner_task_id']
-        exchange.atomic_write(self.registry,registry)
-        with self.assertRaisesRegex(ValueError,'missing independent'):
-            self.assess(state)
+
 
     def test_identical_findings_stop_without_unbounded_retries(self):
         review_cycle.initialize(self.cycle,self.plan('always-weak'),self.root)
@@ -284,23 +315,7 @@ class ReviewCycleTests(unittest.TestCase):
         self.assertEqual('accepted',state['status'],state.get('reason'))
         self.assertEqual(2,state['plan']['max_corrections'])
 
-    def test_target_change_after_review_blocks_assessment(self):
-        state=self.accepted('strong')
-        registry=exchange.read_state(self.registry)
-        rid=state['result_request_id']
-        message=json.loads(Path(registry['requests'][rid]['result']['path']).read_text())
-        Path(message['payload']['changed_files'][0]).write_text('Changed after independent review')
-        with self.assertRaises(ValueError):self.assess(state)
 
-    def test_nested_reviewer_proof_is_hashed_and_rechecked(self):
-        state=self.accepted('strong')
-        registry=exchange.read_state(self.registry)
-        row=registry['requests'][state['review_request_ids'][0]]
-        message=json.loads(Path(row['result']['path']).read_text())
-        proof=message['payload']['checks'][0]['evidence'][0]
-        self.assertIn(proof,row['result']['artifact_hashes'])
-        Path(proof).write_text('Changed reviewer observation')
-        with self.assertRaises(ValueError):self.assess(state)
 
     def test_crash_after_rejection_replays_saved_correction(self):
         review_cycle.initialize(self.cycle,self.plan(),self.root)

@@ -96,14 +96,17 @@ class NativeDiscoveryTests(unittest.TestCase):
             archive = build_package(ROOT, directory / 'release', '2026-10-15')
             with zipfile.ZipFile(archive) as bundle:
                 original = {name: bundle.read(name) for name in bundle.namelist()}
-            for mode in ('missing', 'changed'):
+            for mode in ('missing', 'changed', 'postgres_resource_missing'):
                 with self.subTest(mode=mode):
                     entries = dict(original)
                     name = 'qa-agent/agents/qa-analyst.md'
                     if mode == 'missing':
                         del entries[name]
-                    else:
+                    elif mode == 'changed':
                         entries[name] = b'Stale exported role\n'
+                    else:
+                        for prefix in ('.gigacode/skills/', 'skills/'):
+                            del entries['qa-agent/' + prefix + 'postgres-query/references/catalog.sql']
                     manifest = json.loads(entries['qa-agent/PACKAGE_MANIFEST.json'])
                     manifest['files'] = [dict(path=path.removeprefix('qa-agent/'), size=len(data), sha256=digest(data))
                                          for path, data in entries.items() if not path.endswith('/PACKAGE_MANIFEST.json')]
@@ -112,7 +115,9 @@ class NativeDiscoveryTests(unittest.TestCase):
                     with zipfile.ZipFile(broken, 'w') as bundle:
                         for path, data in entries.items():
                             bundle.writestr(path, data)
-                    with self.assertRaisesRegex(ValueError, 'Native extension resources differ'):
+                    expected = ('PostgreSQL skill resources' if mode == 'postgres_resource_missing'
+                                else 'Native extension resources differ')
+                    with self.assertRaisesRegex(ValueError, expected):
                         verify_archive(broken)
 
     def test_release_archive_has_discoverable_root_resources_without_manifest_paths(self):
@@ -125,7 +130,7 @@ class NativeDiscoveryTests(unittest.TestCase):
             package = directory / 'unpacked/qa-agent'
             # Model the reported loader: only default directories; ignore path fields.
             self.assertEqual(14, len(list((package / 'agents').glob('*.md'))))
-            self.assertEqual(6, len(list((package / 'skills').glob('*/SKILL.md'))))
+            self.assertEqual(7, len(list((package / 'skills').glob('*/SKILL.md'))))
             commands = {p.relative_to(package / 'commands').with_suffix('').as_posix().replace('/', ':')
                         for p in (package / 'commands').rglob('*.md')}
             self.assertEqual({'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'}, commands)
@@ -134,8 +139,12 @@ class NativeDiscoveryTests(unittest.TestCase):
             for tree in RESOURCE_TREES:
                 self.assertEqual('.gigacode/' + tree, config.pop(tree))
             (package / 'gigacode-extension.json').write_text(json.dumps(config))
-            self.assertEqual(14, package_info(package)['agent_count'])
-            self.assertEqual(manifest['version'], package_info(package)['package_version'])
+            info = package_info(package)
+            self.assertEqual(14, info['agent_count'])
+            self.assertEqual(7, info['skill_count'])
+            self.assertEqual(commands, set(info['commands']))
+            self.assertEqual(str(package.resolve()), info['package_root'])
+            self.assertEqual(manifest['version'], info['package_version'])
             shutil.rmtree(package / 'agents')
             with self.assertRaisesRegex(ValueError, 'missing extension resource directory'):
                 package_info(package)
