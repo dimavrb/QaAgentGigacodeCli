@@ -72,6 +72,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertNotIn(str(self.project), json.dumps(metadata))
         self.assertEqual(14, len(list((self.project / '.gigacode/agents').glob('*.md'))))
         self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/scripts/check_payload.py').is_file())
+        self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/report-writing.md').is_file())
         for name in ('SKILL.md', 'scripts/psql_read.py', 'references/catalog.sql',
                      'references/connection-and-memory.md', 'references/operations.md'):
             self.assertTrue((self.project / '.gigacode/skills/postgres-query' / name).is_file())

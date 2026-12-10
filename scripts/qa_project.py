@@ -86,6 +86,9 @@ def package_info(root: Path = ROOT) -> dict:
     if tuple(map(int, version.split('.'))) >= (2, 3, 26):
         from package_agent import SBERMOCK_FILES
         required_resources += SBERMOCK_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 27):
+        from package_agent import JIRA_SKILL_FILES
+        required_resources += JIRA_SKILL_FILES
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')

@@ -56,7 +56,71 @@ def shape(value):
             dict: 'object', list: 'array', type(None): 'null'}.get(type(value))
 
 
-def check(schema, plan, now=None):
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_triage(fields, arguments, triage):
+    """Bind recorded choices to wire values; cannot prove human consent."""
+    require(isinstance(triage, dict), 'missing triage decisions')
+
+    def role_paths(role, present_only=False):
+        return [pointer for pointer, field in fields.items()
+                if field.get('role') == role and field['writable'] and not field['auto']
+                and (not present_only or lookup(arguments, pointer_parts(pointer))[0])]
+
+    def decision(name):
+        value = triage.get(name)
+        require(isinstance(value, dict) and nonempty(value.get('choice'))
+                and nonempty(value.get('source_ref')), 'missing explicit triage choice: ' + name)
+        require('field' in value and 'value' in value, 'missing triage binding: ' + name)
+        return value
+
+    def bind(name, value):
+        pointer = value['field']
+        require(isinstance(pointer, str) and role_paths(name) == [pointer],
+                'missing or ambiguous triage field role: ' + name)
+        present, actual = lookup(arguments, pointer_parts(pointer))
+        require(present and canonical(actual) == canonical(value['value']),
+                'triage choice differs from arguments: ' + name)
+        require(isinstance(fields[pointer].get('allowed_values'), list)
+                and bool(fields[pointer]['allowed_values']), 'triage needs measured options: ' + name)
+
+    severity = decision('severity')
+    require(nonempty(severity.get('impact')), 'severity needs an impact description')
+    if severity['field'] is None:
+        require(severity['value'] is None and nonempty(severity.get('no_field_reason'))
+                and not role_paths('severity'), 'available severity field must be bound')
+    else:
+        bind('severity', severity)
+
+    if role_paths('priority', present_only=True) or 'priority' in triage:
+        bind('priority', decision('priority'))
+
+    assignee = decision('assignee')
+    mode = assignee.get('mode')
+    require(mode in ('user', 'unassigned', 'project_default'), 'unknown assignee mode')
+    if mode == 'project_default':
+        require(assignee['field'] is None and assignee['value'] is None
+                and not role_paths('assignee', present_only=True)
+                and nonempty(assignee.get('default_source_ref')),
+                'project default needs measured default and no assignee argument')
+    else:
+        bind('assignee', assignee)
+        field = fields[assignee['field']]
+        if mode == 'user':
+            require(assignee['value'] is not None and nonempty(assignee.get('account_source_ref')),
+                    'assignee needs account resolution evidence')
+            require('unassigned_value' not in field
+                    or canonical(assignee['value']) != canonical(field['unassigned_value']),
+                    'user mode cannot use the unassigned value')
+        else:
+            require('unassigned_value' in field
+                    and canonical(assignee['value']) == canonical(field['unassigned_value']),
+                    'unassigned needs its measured wire value')
+
+
+def check(schema, plan, now=None, *, require_triage=False):
     """Return a fingerprint, or raise Invalid. Facts/consent need external review."""
     now = now or datetime.now(timezone.utc)
     require(isinstance(schema, dict) and isinstance(plan, dict), 'expected JSON objects')
@@ -145,6 +209,9 @@ def check(schema, plan, now=None):
     if operation == 'create':
         require({'summary', 'description', 'project', 'issue_type'} <= roles,
                 'create needs project, issue_type, summary and description roles')
+    if require_triage:
+        require(operation == 'create', 'triage check supports create only')
+        check_triage(fields, arguments, plan.get('triage'))
     return hashlib.sha256(canonical({'schema': schema, 'plan': plan}).encode()).hexdigest()
 
 
@@ -168,17 +235,22 @@ def main():
     parser.add_argument('--schema', type=Path, required=True)
     parser.add_argument('--plan', type=Path, required=True)
     parser.add_argument('--expected-sha256', help='Compare with the previously reviewed fingerprint')
+    parser.add_argument('--require-triage', action='store_true',
+                        help='Require severity/assignee choices bound to create arguments')
     args = parser.parse_args()
     try:
-        fingerprint = check(read_json(args.schema), read_json(args.plan))
+        fingerprint = check(read_json(args.schema), read_json(args.plan), require_triage=args.require_triage)
         require(args.expected_sha256 is None or args.expected_sha256 == fingerprint,
                 'reviewed plan/profile changed')
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         # Do not echo arguments or raw API responses; they may contain secrets.
         print(json.dumps({'structural_check': 'blocked', 'error': str(exc)}, ensure_ascii=False))
         return 2
-    print(json.dumps({'structural_check': 'passed', 'sha256': fingerprint,
-                      'authorization': 'must_be_checked_separately'}))
+    result = {'structural_check': 'passed', 'sha256': fingerprint,
+              'authorization': 'must_be_checked_separately'}
+    if args.require_triage:
+        result['triage_check'] = 'passed'
+    print(json.dumps(result))
     return 0
 
 

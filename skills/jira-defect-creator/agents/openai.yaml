@@ -1,4 +1,4 @@
 interface:
   display_name: "Jira Defect Creator"
-  short_description: "Дефекты Jira с проверкой дублей и подтверждением"
-  default_prompt: "Используй $jira-defect-creator для подготовки дефекта и сводного чек-листа перед записью в Jira."
+  short_description: "Дефекты Jira: ясные шаги, критичность и исполнитель"
+  default_prompt: "Используй $jira-defect-creator: уточни критичность и исполнителя, составь понятные шаги и покажи дефект для подтверждения перед записью в Jira."

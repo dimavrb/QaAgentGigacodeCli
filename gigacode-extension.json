@@ -1,6 +1,6 @@
 {
   "name": "qa-agent",
-  "version": "2.3.26",
+  "version": "2.3.27",
   "description": "QA coordinator, specialist agents, skills and verified Python workflows",
   "contextFileName": "GIGACODE_EXTENSION.md",
   "agents": ".gigacode/agents",

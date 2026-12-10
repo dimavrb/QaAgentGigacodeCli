@@ -42,10 +42,11 @@ connector + версия/схема инструментов)`. Не испол�
 | `type` | Точный JSON-тип: string, integer, number, boolean, object, array, null |
 | `required` | Boolean: требуется ли этот параметр **в запросе**; не заполненность ответа |
 | `writable`, `auto` | Явные boolean; AUTO/response-only не передаются |
-| `role` | summary, description, project, issue_type, priority либо другая локальная роль |
+| `role` | summary, description, project, issue_type, severity, priority, assignee либо другая локальная роль |
 | `list_field` | true для конечного набора вариантов; требует allowed_values |
 | `allowed_values` | Проверенные **полные wire-значения**, с точными типами и написанием |
 | `evidence` | status=verified, observed_at с зоной, method, source |
+| `unassigned_value` | Только для assignee: измеренное полное wire-значение явного неназначения |
 
 Для create роли project/issue_type должны ограничиваться `allowed_values`
 выбранного проекта/типа; summary и description — непустые. Стандартный helper
@@ -95,3 +96,61 @@ python3 /absolute/skill/scripts/check_payload.py \
 скрипт не проверяет происхождение согласия, качество описания, дубли, права,
 истинность замеров или фактическое состояние Jira. Это отдельные обязательные
 пункты прединспекции из SKILL.md.
+
+## Решения triage для нового create
+
+С версии 2.3.27 перед новым create обязателен `--require-triage`, в том числе
+при повторной проверке `--expected-sha256`. Прежний режим без флага оставлен
+для структурного чтения старых планов; он недостаточен для нового create по
+обновлённому skill. Старые сохранённые планы/хеши не переписываются.
+
+В корне локального plan.json добавь `triage` (это **не** MCP-аргумент):
+
+- `severity`: choice (выбранный пользователем уровень/влияние), source_ref
+  (ссылка на его текущий ответ), impact (известное влияние), field (реальный
+  JSON Pointer поля с role=severity), value (точное значение в arguments).
+  Если отдельного поля нет: field=null, value=null и непустой no_field_reason;
+  влияние остаётся в описании. Известное writable severity нельзя пропустить.
+- `priority`: нужен, если поле с role=priority передаётся в arguments.
+  Содержит choice, source_ref, field и value с тем же точным связыванием.
+  Не выводи priority автоматически из severity.
+- `assignee`: choice, source_ref, mode и field/value. Для mode=user нужны
+  реальное поле с role=assignee и account_source_ref (результат однозначного
+  resolve активной назначаемой учётки). Для mode=unassigned нужен измеренный
+  unassigned_value в описании поля, равный передаваемому value. Для явно
+  выбранного mode=project_default: field/value=null, default_source_ref на
+  текущий измеренный default и отсутствие assignee в arguments.
+
+Пример локального решения (вымышленный формат аргументов):
+
+```json
+{
+  "severity": {
+    "choice": "Влияет на отбор заказов", "source_ref": "conversation:reply-7",
+    "impact": "При переходе на вторую страницу теряется выбранный фильтр",
+    "field": null, "value": null,
+    "no_field_reason": "В измеренной схеме нет отдельного severity"
+  },
+  "priority": {
+    "choice": "Fixture / Important", "source_ref": "conversation:reply-7",
+    "field": "/fields/priority", "value": "Fixture / Important"
+  },
+  "assignee": {
+    "choice": "Явно без назначения", "source_ref": "conversation:reply-7",
+    "mode": "unassigned", "field": "/fields/assignee", "value": null
+  }
+}
+```
+
+Для такого примера поле `/fields/assignee` должно быть измерено как type=null,
+role=assignee, allowed_values=[null], unassigned_value=null; в arguments
+обязательно присутствует явный null. Это не универсальный формат Jira.
+
+```text
+python3 <skill_dir>/scripts/check_payload.py --schema <state_dir>/schema.json --plan <state_dir>/plan.json --require-triage
+```
+
+Helper проверяет наличие решений/ссылок и связь с фактическими аргументами,
+измеренными вариантами и способом назначения. Он **не** проверяет подлинность
+ответа пользователя, разрешения учётки, смысл severity или читаемость шагов.
+Статус triage_check=passed не заменяет эти проверки и итоговое подтверждение.

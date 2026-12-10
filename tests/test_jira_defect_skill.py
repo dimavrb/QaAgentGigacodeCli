@@ -216,5 +216,137 @@ class JiraDefectSkillTests(unittest.TestCase):
                         CHECKER.read_json(path)
 
 
+class JiraTriageTests(unittest.TestCase):
+    def setUp(self):
+        JiraDefectSkillTests.setUp(self)
+        assignee = deepcopy(self.fields['/fields/priority'])
+        assignee.update(role='assignee', type='object', allowed_values=[{'id': 'fixture-user'}, None],
+                        unassigned_value=None)
+        self.fields['/fields/assignee'] = assignee
+        self.plan['arguments']['fields']['assignee'] = {'id': 'fixture-user'}
+        self.plan['triage'] = {
+            'severity': {'choice': 'Нарушена фильтрация', 'source_ref': 'conversation:fixture-reply',
+                         'impact': 'Пользователь теряет выбранный фильтр',
+                         'field': None, 'value': None, 'no_field_reason': 'No severity field in fixture'},
+            'priority': {'choice': 'Fixture / Important', 'source_ref': 'conversation:fixture-reply',
+                         'field': '/fields/priority', 'value': 'Fixture / Important'},
+            'assignee': {'choice': 'Synthetic user', 'source_ref': 'conversation:fixture-reply',
+                         'mode': 'user', 'field': '/fields/assignee', 'value': {'id': 'fixture-user'},
+                         'account_source_ref': 'fixture:assignable-user-read'},
+        }
+
+    def check(self):
+        return CHECKER.check(self.schema, self.plan, now=self.now, require_triage=True)
+
+    def test_explicit_decisions_are_bound_and_fingerprinted(self):
+        before = self.check()
+        self.plan['triage']['severity']['source_ref'] = 'conversation:another-reply'
+        self.assertNotEqual(before, self.check())
+        self.plan['triage']['assignee']['value'] = {'id': 'another-user'}
+        with self.assertRaisesRegex(CHECKER.Invalid, 'differs from arguments'):
+            self.check()
+
+    def test_missing_or_empty_choices_block_create(self):
+        for name in ('severity', 'priority', 'assignee'):
+            original = deepcopy(self.plan['triage'][name])
+            for missing in ('decision', 'choice', 'source_ref'):
+                with self.subTest(name=name, missing=missing):
+                    if missing == 'decision':
+                        del self.plan['triage'][name]
+                    else:
+                        self.plan['triage'][name][missing] = ''
+                    with self.assertRaisesRegex(CHECKER.Invalid, 'missing explicit triage choice'):
+                        self.check()
+                    self.plan['triage'][name] = deepcopy(original)
+
+    def test_severity_and_priority_are_independent_measured_fields(self):
+        severity = deepcopy(self.fields['/fields/priority'])
+        severity.update(role='severity', allowed_values=['Fixture / Major'])
+        self.fields['/fields/severity'] = severity
+        self.plan['arguments']['fields']['severity'] = 'Fixture / Major'
+        with self.assertRaisesRegex(CHECKER.Invalid, 'severity field must be bound'):
+            self.check()
+        self.plan['triage']['severity'].update(field='/fields/severity', value='Fixture / Major')
+        self.check()
+        self.plan['triage']['severity']['field'] = '/fields/priority'
+        with self.assertRaisesRegex(CHECKER.Invalid, 'triage field role'):
+            self.check()
+
+    def test_severity_without_field_requires_explanation_and_impact(self):
+        decision = self.plan['triage']['severity']
+        for key in ('no_field_reason', 'impact'):
+            original = decision[key]
+            decision[key] = ''
+            with self.subTest(key=key), self.assertRaises(CHECKER.Invalid):
+                self.check()
+            decision[key] = original
+
+    def test_unassigned_requires_explicit_measured_wire_value(self):
+        field = self.fields['/fields/assignee']
+        field['type'] = 'null'
+        self.plan['arguments']['fields']['assignee'] = None
+        self.plan['triage']['assignee'].update(mode='unassigned', choice='Без назначения', value=None)
+        self.check()
+        del field['unassigned_value']
+        with self.assertRaisesRegex(CHECKER.Invalid, 'measured wire value'):
+            self.check()
+        field['unassigned_value'] = None
+        del self.plan['arguments']['fields']['assignee']
+        with self.assertRaisesRegex(CHECKER.Invalid, 'missing required'):
+            self.check()
+
+    def test_unassigned_cannot_be_a_different_real_user(self):
+        self.plan['triage']['assignee']['mode'] = 'unassigned'
+        with self.assertRaisesRegex(CHECKER.Invalid, 'measured wire value'):
+            self.check()
+
+    def test_default_requires_explicit_choice_and_omitted_assignment(self):
+        decision = self.plan['triage']['assignee']
+        decision.update(mode='project_default', field=None, value=None, choice='Measured project default',
+                        default_source_ref='fixture:project-default-read')
+        with self.assertRaisesRegex(CHECKER.Invalid, 'no assignee argument'):
+            self.check()
+        self.fields['/fields/assignee']['required'] = False
+        del self.plan['arguments']['fields']['assignee']
+        self.check()
+        del decision['default_source_ref']
+        with self.assertRaisesRegex(CHECKER.Invalid, 'measured default'):
+            self.check()
+
+    def test_user_requires_account_resolution_and_measured_option(self):
+        decision = self.plan['triage']['assignee']
+        del decision['account_source_ref']
+        with self.assertRaisesRegex(CHECKER.Invalid, 'resolution evidence'):
+            self.check()
+        decision['account_source_ref'] = 'fixture:read'
+        del self.fields['/fields/assignee']['allowed_values']
+        self.fields['/fields/assignee']['list_field'] = False
+        with self.assertRaisesRegex(CHECKER.Invalid, 'measured options'):
+            self.check()
+
+    def test_cli_triage_is_explicit_and_never_claims_authorization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            schema = deepcopy(self.schema)
+            schema['expires_at'] = '2100-01-01T00:00:00Z'
+            schema_path, plan_path = directory / 'schema.json', directory / 'plan.json'
+            schema_path.write_text(json.dumps(schema))
+            plan_path.write_text(json.dumps(self.plan))
+            command = [sys.executable, str(SCRIPT), '--schema', str(schema_path),
+                       '--plan', str(plan_path), '--require-triage']
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual('passed', output['triage_check'])
+            self.assertEqual('must_be_checked_separately', output['authorization'])
+            del self.plan['triage']
+            plan_path.write_text(json.dumps(self.plan))
+            blocked = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(2, blocked.returncode)
+            self.assertIn('missing triage', blocked.stdout)
+            legacy = subprocess.run(command[:-1], capture_output=True, text=True)
+            self.assertEqual(0, legacy.returncode, legacy.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

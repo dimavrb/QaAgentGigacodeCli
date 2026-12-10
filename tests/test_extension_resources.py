@@ -99,6 +99,7 @@ class NativeDiscoveryTests(unittest.TestCase):
             missing_skills = {
                 'postgres_resource_missing': ('postgres-query', 'references/catalog.sql', 'PostgreSQL skill resources'),
                 'sbermock_resource_missing': ('sbermock-stubs', 'references/kafka.md', 'sbermock skill resources'),
+                'jira_resource_missing': ('jira-defect-creator', 'references/report-writing.md', 'Jira skill resources'),
             }
             for mode in ('missing', 'changed', *missing_skills):
                 with self.subTest(mode=mode):
