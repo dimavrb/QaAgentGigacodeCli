@@ -100,6 +100,9 @@ class NativeDiscoveryTests(unittest.TestCase):
                 'postgres_resource_missing': ('postgres-query', 'references/catalog.sql', 'PostgreSQL skill resources'),
                 'sbermock_resource_missing': ('sbermock-stubs', 'references/kafka.md', 'sbermock skill resources'),
                 'jira_resource_missing': ('jira-defect-creator', 'references/report-writing.md', 'Jira skill resources'),
+                'jira_workflow_missing': ('jira-defect-creator', 'references/workflow.md', 'Jira delegation resources'),
+                'jira_delegation_missing': ('jira-defect-creator', 'references/delegation.md', 'Jira delegation resources'),
+                'native_runtime_missing': ('qa-check-quality', 'scripts/qa_runtime.py', 'native runtime entrypoint'),
             }
             for mode in ('missing', 'changed', *missing_skills):
                 with self.subTest(mode=mode):
@@ -141,9 +144,9 @@ class NativeDiscoveryTests(unittest.TestCase):
                         for p in (package / 'commands').rglob('*.md')}
             self.assertEqual({'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'}, commands)
             config = json.loads((package / 'gigacode-extension.json').read_text())
-            # Keep these metadata fields for the trusted 2.3.11 updater, which requires them.
+            # Native metadata and default discovery name the same exported directories.
             for tree in RESOURCE_TREES:
-                self.assertEqual('.gigacode/' + tree, config.pop(tree))
+                self.assertEqual(tree, config.pop(tree))
             (package / 'gigacode-extension.json').write_text(json.dumps(config))
             info = package_info(package)
             self.assertEqual(14, info['agent_count'])

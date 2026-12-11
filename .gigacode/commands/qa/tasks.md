@@ -2,9 +2,10 @@
 description: Показать сохранённые QA-задачи текущего проекта
 ---
 
-Определи project_root; package_root = <project_root>/.qa-agent/package.
+Определи абсолютный project_root и package_root активного extension по
+GIGACODE_EXTENSION.md: base directory qa-check-quality → qa_runtime.py info.
 Прочитай `<package_root>/docs/TASK_STORAGE.md`, проверь установку через `/qa:doctor`.
-Выполни `python3 "<package_root>/scripts/qa_tasks.py" --project-root "<project_root>" list`.
+Выполни `python3 -B "<package_root>/scripts/qa_tasks.py" --project-root "<project_root>" list`.
 Историю включай по запросу через --include-completed. Обрабатывай next_offset
 через --offset с теми же параметрами до завершения списка.
 

@@ -1,0 +1,8 @@
+{
+  "name": "qa-native-probe",
+  "version": "0.1.0",
+  "description": "Isolated native discovery and external Python execution probe",
+  "contextFileName": "PROBE.md",
+  "agents": "agents",
+  "skills": "skills"
+}

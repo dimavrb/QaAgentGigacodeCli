@@ -85,11 +85,20 @@ def load_assignment(path):
     require(writes == [gateway['create_tool']], 'only the assigned creation tool may write')
     state_path = local(path.parent, gateway.get('state_path'))
     require(state_path not in (path, policy_path, skill_path), 'gateway state must have a separate path')
-    return scope, {str(path), str(policy_path), str(skill_path)}
+    paths = {str(path), str(policy_path), str(skill_path)}
+    if 'files' in skill:
+        require(isinstance(skill['files'], dict) and skill['files'], 'skill files must be a nonempty snapshot')
+        for ref, expected in skill['files'].items():
+            source = local(path.parent, ref)
+            require(sha(source) == expected, 'Jira skill bundle changed')
+            paths.add(str(source))
+    return scope, paths
 
 
 def check_source(state, assignment, scope):
     """Run at assign, prepare, submit, review and subsequent source revalidation."""
+    from jira_delegation import confirmation
+    confirmation(state, assignment, scope)
     rid = scope['investigation_request_id']
     require(scope['task_id'] == state['task_id'] == assignment['task_id'], 'scope belongs to another task')
     require(rid in assignment['depends_on'] and assignment.get('dependency_modes', {}).get(rid, 'ready') == 'ready',

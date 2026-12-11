@@ -75,7 +75,7 @@ class ProjectAgentsTests(unittest.TestCase):
                     installer.install_agents(self.project, apply=True)
                 self.assertFalse((self.project / '.gigacode').exists())
 
-    def test_doctor_accepts_adaptation_while_vendor_baseline_is_unchanged(self):
+    def test_native_doctor_flags_project_overrides_and_preserves_adaptation(self):
         installer.install_agents(self.project, apply=True)
         target = self.project / installer.AGENTS / 'qa-analyst.md'
         target.write_text(target.read_text() + '\nLocal adaptation\n')
@@ -83,8 +83,9 @@ class ProjectAgentsTests(unittest.TestCase):
         with patch('qa_project.shutil.which', return_value=None):
             result = doctor(self.project)
         check = next(item for item in result['checks'] if item['name'] == 'project_agent_copies')
-        self.assertEqual('passed', check['status'])
+        self.assertEqual('failed', check['status'])
         self.assertIn('qa-analyst.md', check['detail'])
+        self.assertEqual('native_extension', result['installation_mode'])
         self.assertFalse(result['live_extension_verified'])
         self.assertEqual(before, self.snapshot())
 

@@ -71,6 +71,7 @@ assistant в транскрипте GIGACODE. Интерактивные рас�
 | --- | --- |
 | `qa-analyst`, `qa-test-plan-writer` | Маршрут плана, тест-дизайн, отбор сценариев и стандарт кейсов |
 | `qa-test-plan-writer` | Навык `qa-test-cases`, правила разделения и итогового HTML-плана |
+| `qa-jira-defect-creator` или reviewer со scope `jira_publication` | Полный Jira workflow, delegation/discovery/profile/operations/report-writing, входная точка навыка и протокол публикации/gateway |
 | Работа с каталогом кейсов | Протокол проверки, стандарт и выбранные примеры; условия ниже |
 | `qa-test-automation`, `qa-autotest-reviewer` | Качество и названия автотестов, стандарт кейсов |
 | `qa-test-data-builder` | TEST_DATA_CHECKLIST и разделы TEST_DATA `composition`, `profile` |
@@ -97,6 +98,11 @@ assistant в транскрипте GIGACODE. Интерактивные рас�
 проверку JSON-примеров. Он не подключает невыбранные документы, входы или tools.
 Внешний документ/skill передаётся разрешённым способом; discovery в bare-режиме
 не включается.
+
+Для Jira полный комплект навыка автоматически включается и в compact, и в full.
+Оркестратор использует короткий JIRA_DELEGATION.md; он получает квитанции и
+передаёт формы вопросов/ответов. Схемы MCP и полный workflow нужны исполнителю
+и предметному reviewer. Новая фаза prepare не даёт разрешения на запись.
 
 ```json
 {

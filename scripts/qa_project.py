@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect and configure a portable project installation or a legacy QA binding."""
+"""Inspect a native extension or compatible project install; configure project state."""
 from __future__ import annotations
 
 import argparse
@@ -58,6 +58,8 @@ def package_info(root: Path = ROOT) -> dict:
         path = root / relative
         expected_type = path.is_file() if key == 'contextFileName' else path.is_dir()
         declared = manifest.get(key) == relative if not native or key == 'contextFileName' else True
+        if native and key != 'contextFileName' and tuple(map(int, version.split('.'))) >= (2, 3, 29):
+            declared = manifest.get(key, relative) == relative
         if not declared or path.is_symlink() or not expected_type:
             raise ValueError(f'invalid extension resource: {key}')
     required_resources = ('docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md',
@@ -89,6 +91,12 @@ def package_info(root: Path = ROOT) -> dict:
     if tuple(map(int, version.split('.'))) >= (2, 3, 27):
         from package_agent import JIRA_SKILL_FILES
         required_resources += JIRA_SKILL_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 28):
+        from package_agent import JIRA_DELEGATION_FILES
+        required_resources += JIRA_DELEGATION_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 29):
+        from package_agent import NATIVE_RUNTIME_FILES
+        required_resources += NATIVE_RUNTIME_FILES
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
@@ -211,6 +219,24 @@ def project_agent_differences(project: Path, package: Path) -> list[str]:
     return [item['name'] for item in result['conflict_details']]
 
 
+def native_profile_conflicts(project: Path, package: Path) -> list[str]:
+    """Project resources take precedence over extension resources, even identical copies."""
+    conflicts = []
+    for tree in ('agents', 'skills', 'commands'):
+        source = package / tree
+        relatives = ([path.relative_to(source) for path in source.iterdir() if path.is_dir()]
+                     if tree == 'skills' else
+                     [path.relative_to(source) for path in source.rglob('*.md')])
+        for relative in relatives:
+            target = Path('.gigacode') / tree / relative
+            ancestors = [target, *target.parents]
+            if any((project / part).is_symlink() for part in ancestors):
+                conflicts.append(target.as_posix())
+            elif (project / target).exists():
+                conflicts.append(target.as_posix())
+    return sorted(set(conflicts))
+
+
 def doctor(project: Path, root: Path = ROOT) -> dict:
     info = package_info(root)
     project = project_path(project, Path(info['package_root']))
@@ -231,12 +257,19 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
         project_agents = {'needs_sync': bool(installation_error),
                           'status': 'needs_attention' if installation_error else 'installed',
                           'conflicts': [], 'adapted_roles': []}
+    elif tuple(map(int, info['package_version'].split('.'))) >= (2, 3, 29):
+        conflicts = native_profile_conflicts(project, Path(info['package_root']))
+        project_agents = {'needs_sync': bool(conflicts),
+                          'status': 'needs_attention' if conflicts else 'native_extension',
+                          'conflicts': conflicts, 'adapted_roles': []}
     else:
         project_agents = sync_roles(project, Path(info['package_root']), info['package_version'],
                                    package_roles(Path(info['package_root'])), managed_only=True)
     check('project_agent_copies', not project_agents['needs_sync'] and project_agents['status'] != 'needs_attention',
           'Managed QA roles need synchronization/review: ' + ', '.join(project_agents['conflicts'])
           if project_agents['needs_sync'] or project_agents['status'] == 'needs_attention'
+          else 'Native extension profile has no conflicting project copies'
+          if project_agents['status'] == 'native_extension'
           else 'Project roles are synchronized; local adaptations: ' + ', '.join(project_agents['adapted_roles']))
     version = tuple(map(int, info['package_version'].split('.')))
     expected_skills = 8 if version >= (2, 3, 26) else 7 if version >= (2, 3, 25) else 6
@@ -246,7 +279,7 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
     if portable or (config_path.exists() and not installation_error):
         current = portable or read_binding(config_path, project)
         check('binding', current['package_root'] == info['package_root']
-              and current['package_version'] == info['package_version'], 'use the installed project scripts and /qa:init')
+              and current['package_version'] == info['package_version'], 'use this installed package and refresh /qa:init')
     else:
         check('binding', False, 'run /qa:init')
     check('context', (project / CONTEXT).is_file(), str(project / CONTEXT))
@@ -264,6 +297,10 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
     return {'status': 'ready_for_cli_check' if all(c['status'] == 'passed' for c in checks) else 'needs_attention',
             **info, 'project_root': str(project), 'checks': checks,
             'project_agents': project_agents,
+            'installation_mode': 'project' if portable or installation_error else 'native_extension',
+            'launch_argv': (['gigacode'] if portable or installation_error else
+                            ['gigacode', '--include-directories', info['package_root']]),
+            'workspace_access_verified': False,
             'live_extension_verified': False, 'external_systems_configured': False}
 
 

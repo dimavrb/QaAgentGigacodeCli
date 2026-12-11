@@ -164,6 +164,9 @@ def profile(assignment, step):
     if role == 'qa-test-report-writer': add('docs/TEST_REPORTING.md')
     if role == 'qa-jira-defect-creator' or assignment.get('review_target', {}).get('scope') == 'jira_publication':
         add('docs/JIRA_PUBLICATION.md'); add('docs/ACTION_GATEWAY.md')
+        from jira_delegation import INSTRUCTIONS
+        for path in INSTRUCTIONS:
+            add(path)
     if assignment.get('browser_pool_path') or assignment.get('test_type') == 'ui':
         add('.gigacode/skills/qa-browser-repro/SKILL.md'); add('docs/BROWSER_PROFILES.md')
     for path in extra:
@@ -265,6 +268,10 @@ def assemble(handoff, actions, expected_hashes=None):
     sources={s['request_id']:content(s['result_path']) for s in handoff.get('sources',[])}
     answers={s['questionnaire_id']:content(s['answers_path']) for s in handoff.get('answer_sources',[])}
     completed={aid:{'tool':row['tool'],'status':row['status'],'result':row.get('result')} for aid,row in actions.items()}
-    return dict(handoff=handoff,input_contents=inputs,catalog_validations=checks,
+    jira_context = {}
+    if handoff['assignment'].get('agent') == 'qa-jira-defect-creator':
+        from jira_delegation import bundle
+        jira_context['jira_skill_files'] = bundle()
+    return dict(handoff=handoff,input_contents=inputs,catalog_validations=checks,**jira_context,
                 **({'partition_scope':partition_scope} if partition_scope else {}),
                 source_reports=sources,applied_answers=answers,recorded_actions=completed)

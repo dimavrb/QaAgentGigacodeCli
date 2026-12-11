@@ -286,6 +286,13 @@ def assignment_record(source, base):
         record['stub_evidence_required'] = True
     if record['agent'] == 'qa-jira-defect-creator':
         record['jira_checks_required'] = True
+    if 'jira_phase' in record:
+        if record['agent'] != 'qa-jira-defect-creator' or record['jira_phase'] not in ('prepare', 'publish'):
+            raise ValueError('jira_phase requires Jira role and prepare/publish')
+        if record['jira_phase'] == 'prepare' and record.get('jira_assignment'):
+            raise ValueError('Jira prepare cannot carry a publication scope')
+        if record['jira_phase'] == 'publish' and (not record.get('jira_assignment') or not record.get('jira_prepare_request_id')):
+            raise ValueError('Jira publish requires scope and preparation request')
     if 'jira_assignment' in record:
         if record['agent'] != 'qa-jira-defect-creator':
             raise ValueError('jira_assignment requires qa-jira-defect-creator')
@@ -408,6 +415,12 @@ def inspect_result(assignment, *, data_context_only=False):
             if errors:
                 raise ValueError('Результат заглушек не прошёл проверку:\n' + '\n'.join(errors))
     if isinstance(payload, dict):
+        if assignment.get('jira_phase') == 'prepare':
+            if message['event'] != 'blocked':
+                raise ValueError('Jira prepare cannot publish')
+            if 'jira_handoff' in payload:
+                from jira_delegation import validate_relay
+                validate_relay(message)
         if assignment.get('jira_checks_required') or {'publication_artifact', 'jira_assignment_sha256'} & payload.keys():
             scope = assignment.get('jira_assignment')
             if not scope and (message['event'] != 'blocked' or {'publication_artifact', 'jira_assignment_sha256'} & payload.keys()):

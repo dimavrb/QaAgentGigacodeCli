@@ -120,6 +120,9 @@ def normalize_plan(source, base):
         policy = step.get('gateway_policy')
         if policy is not None:
             step['gateway_policy'] = action_gateway.validate_policy(policy)
+            if assignment.get('jira_phase') == 'prepare' and any(
+                    rule['effect'] == 'write' for rule in step['gateway_policy']['tools'].values()):
+                raise ValueError('Jira prepare gateway must be read-only')
         if assignment.get('review_execution'):
             raise ValueError('review_execution binding is allocated by the supervisor, not the plan')
     return plan

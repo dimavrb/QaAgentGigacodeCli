@@ -22,7 +22,7 @@ class ExtensionProjectTests(unittest.TestCase):
         manifest = json.loads((ROOT / 'gigacode-extension.json').read_text())
         for name in ('gigacode-extension.json', 'VERSION', 'GIGACODE_EXTENSION.md',
                      'docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md', 'docs/DEFECT_RETEST.md',
-                     'docs/SELF_REFLECTION.md', 'docs/SELF_IMPROVEMENT.md',
+                     'docs/SELF_REFLECTION.md', 'docs/SELF_IMPROVEMENT.md', 'docs/JIRA_DELEGATION.md',
                      'scripts/qa_project.py', 'scripts/qa_install.py', 'scripts/qa_tasks.py', 'scripts/qa_files.py',
                      'scripts/qa_agent_state.py', 'scripts/qa_project_agents.py',
                      'scripts/extension_resources.py',
@@ -31,7 +31,7 @@ class ExtensionProjectTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         for key in ('agents', 'skills', 'commands'):
-            shutil.copytree(ROOT / manifest[key], self.package / manifest[key])
+            shutil.copytree(ROOT / '.gigacode' / key, self.package / '.gigacode' / key)
             shutil.copytree(ROOT / key, self.package / key)
         shutil.copytree(ROOT / 'scripts', self.package / 'scripts', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
@@ -172,6 +172,57 @@ class ExtensionProjectTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(str(self.package), json.loads(result.stdout)['package_root'])
         self.assertFalse((self.root / CONFIG).exists())
+
+    def test_native_skill_entrypoint_configures_project_without_copies(self):
+        before = self.snapshot(self.package)
+        helper = self.package / 'skills/qa-check-quality/scripts/qa_runtime.py'
+        for command in ('info', 'init', 'doctor'):
+            result = subprocess.run([sys.executable, '-B', str(helper), command,
+                                     '--project-root', str(self.project)], cwd=self.project,
+                                    capture_output=True, text=True, timeout=20)
+            # A real CLI is not required for this local Python-only test.
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(str(self.package), report['package_root'])
+            if command == 'doctor':
+                self.assertEqual('native_extension', report['installation_mode'])
+                self.assertFalse(report['workspace_access_verified'])
+                self.assertFalse(report['live_extension_verified'])
+                self.assertEqual(['gigacode', '--include-directories', str(self.package)], report['launch_argv'])
+                self.assertFalse(report['project_agents']['conflicts'])
+        self.assertFalse((self.project / '.qa-agent/package').exists())
+        self.assertFalse((self.project / '.gigacode').exists())
+        self.assertEqual(before, self.snapshot(self.package))
+
+    def test_native_doctor_rejects_even_identical_project_resource_shadows(self):
+        initialize(self.project, self.package)
+        paths = ('agents/qa-analyst.md', 'skills/qa-check-quality/SKILL.md', 'commands/qa.md')
+        for relative in paths:
+            target = self.project / '.gigacode' / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((self.package / relative).read_bytes())
+        before = self.snapshot(self.project)
+        with patch('qa_project.shutil.which', return_value=None):
+            report = doctor(self.project, self.package)
+        self.assertEqual('needs_attention', report['status'])
+        self.assertEqual(['.gigacode/agents/qa-analyst.md', '.gigacode/commands/qa.md',
+                          '.gigacode/skills/qa-check-quality'], report['project_agents']['conflicts'])
+        self.assertEqual(before, self.snapshot(self.project))
+
+    def test_native_manifest_cannot_omit_both_copies_of_runtime_entrypoint(self):
+        for prefix in ('skills', '.gigacode/skills'):
+            (self.package / prefix / 'qa-check-quality/scripts/qa_runtime.py').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing package resource'):
+            package_info(self.package)
+
+    def test_native_manifest_cannot_point_at_project_only_resources(self):
+        path = self.package / 'gigacode-extension.json'
+        manifest = json.loads(path.read_text())
+        manifest['agents'] = '.gigacode/agents'
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'invalid extension resource: agents'):
+            initialize(self.project, self.package)
+        self.assertEqual({}, self.snapshot(self.project))
 
 
 

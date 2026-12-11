@@ -52,10 +52,11 @@ DEFECT_VERIFICATION.md, TASK_EXCHANGE.md и TASK_ACCEPTANCE.md.
 }
 ```
 
-Из корня приложения после `/qa:doctor`:
+Из корня приложения после `/qa:doctor`, с абсолютными корнями из native runtime
+info (для совместимой проектной установки package_root задаёт install.json):
 
 ```bash
-python3 .qa-agent/package/scripts/qa_task_create.py --project-root . \
+python3 -B "<package_root>/scripts/qa_task_create.py" --project-root "<project_root>" \
   --task-id QA-123 --title "Проверка заказов" --criteria qa/criteria.json
 ```
 

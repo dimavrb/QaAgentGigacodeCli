@@ -416,9 +416,15 @@ class ManagedExecutionTests(unittest.TestCase):
         exchange.apply_answers(self.registry,'FORM-1','Meaning reviewed',exchange.read_state(self.registry)['revision'])
         self.wait(lambda state:state['status']=='awaiting_review')
 
-    def test_active_budget_stops_execution_and_cannot_be_reset_by_resume(self):
+    def test_active_budget_requests_stop_and_cannot_be_reset_by_resume(self):
         self.init(self.plan('hold',max_active_seconds=1))
-        self.wait(lambda state:state['cancel_requested'])
-        self.assertEqual('cancelled',supervisor.read(self.execution)['status'])
-        with self.assertRaisesRegex(ValueError,'budget'):
+        state = self.wait(lambda state:state['cancel_requested'])
+        # Unknown process identity is a safe blocked outcome, never proof of termination.
+        self.assertIn(state['status'], ('cancelled', 'needs_reconciliation'))
+        self.assertGreaterEqual(supervisor.active_seconds(state), 1)
+        with self.assertRaisesRegex(ValueError,'budget|uncertain'):
             supervisor.resume(self.execution,'Resume requested')
+        after = supervisor.read(self.execution)
+        self.assertTrue(after['cancel_requested'])
+        self.assertEqual(state['first_run_at'], after['first_run_at'])
+        self.assertEqual(1, after['plan']['max_active_seconds'])

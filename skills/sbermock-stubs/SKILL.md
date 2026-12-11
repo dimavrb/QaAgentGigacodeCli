@@ -83,7 +83,9 @@ readback/пробы/блокер, ссылку на артефакты и ост
 
 ## Вызов из QA-пакета
 
-В проектной установке `package_root = project_root/.qa-agent/package`;
+В native-режиме package_root — активный extension, подключённый через
+--include-directories; в совместимой проектной установке
+`package_root = project_root/.qa-agent/package`;
 исходники этого skill — `.gigacode/skills/sbermock-stubs`, native-копия —
 `skills/sbermock-stubs`. Пути пакета разрешай от package_root.
 

@@ -191,7 +191,8 @@ revision. Операции сохраняются под блокировкой,
 Целевая раскладка сохраняет проектную установку:
 
 ```text
-<project>/.qa-agent/package/              установленная поставка
+<installed-extension>/                  native-поставка вне приложения
+<project>/.qa-agent/package/              совместимая прежняя проектная поставка
 <project>/.qa-agent-state/tasks/<ID>/
     task.json                           критерии, назначения и принятие
     task.json.lock                      блокировка реестра

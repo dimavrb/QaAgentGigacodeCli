@@ -73,6 +73,9 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(14, len(list((self.project / '.gigacode/agents').glob('*.md'))))
         self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/scripts/check_payload.py').is_file())
         self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/report-writing.md').is_file())
+        self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/workflow.md').is_file())
+        self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/delegation.md').is_file())
+        self.assertTrue((self.project / '.qa-agent/package/scripts/jira_delegation.py').is_file())
         for name in ('SKILL.md', 'scripts/psql_read.py', 'references/catalog.sql',
                      'references/connection-and-memory.md', 'references/operations.md'):
             self.assertTrue((self.project / '.gigacode/skills/postgres-query' / name).is_file())
@@ -100,6 +103,19 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/new.md').is_file())
         self.assertEqual('Product context', context.read_text())
         self.assertEqual('Historical evidence', evidence.read_text())
+
+    def test_project_profile_runtime_entrypoint_uses_verified_portable_package(self):
+        self.install(apply=True)
+        entrypoint = self.project / '.gigacode/skills/qa-check-quality/scripts/qa_runtime.py'
+        for operation in ('info', 'init'):
+            completed = subprocess.run([sys.executable, '-B', str(entrypoint), operation,
+                                        '--project-root', str(self.project)], cwd=self.project,
+                                       capture_output=True, text=True, timeout=20)
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertEqual(str(self.project / installer.PACKAGE),
+                             json.loads(completed.stdout)['package_root'])
+        installer.metadata(self.project)
+        self.assertFalse((self.project / qa_project.CONFIG).exists())
 
     def test_one_conflict_prevents_all_updates(self):
         self.install(apply=True)
@@ -370,7 +386,7 @@ print(json.dumps(dict(handoff=handoff,revision=e.read_state(state)['revision']))
             installer.install(self.project, stage, bootstrap=True, apply=True)
         self.assertEqual([], list(outside.iterdir()))
 
-    def test_documented_bootstrap_shell_installs_without_external_python(self):
+    def test_legacy_bootstrap_from_cloned_project_stage_remains_supported(self):
         source = self.base / 'origin'; source.mkdir()
         for name, data in self.files.items():
             target = source / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
@@ -380,9 +396,15 @@ print(json.dumps(dict(handoff=handoff,revision=e.read_state(state)['revision']))
         git('init'); git('add', '.')
         git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
             '-c', 'commit.gpgsign=false', 'commit', '-m', 'Synthetic bootstrap source')
-        command = (ROOT / '.gigacode/commands/qa/init.md').read_text().split('```bash\n', 1)[1].split('```', 1)[0]
-        command = command.replace('https://github.com/dimavrb/QaAgentGigacodeCli.git', source.as_uri())
-        result = subprocess.run(['bash', '-c', command], cwd=self.project, capture_output=True, text=True, timeout=60,
+        # Compatibility API remains tested independently of the new native /qa:init.
+        stage = self.project / installer.BOOTSTRAP / 'install.compat' / 'source'
+        stage.parent.mkdir(parents=True)
+        clone = subprocess.run(['git', 'clone', '--depth', '1', source.as_uri(), str(stage)],
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, clone.returncode, clone.stderr)
+        result = subprocess.run([sys.executable, str(stage / 'scripts/qa_install.py'),
+                                 '--project-root', str(self.project), '--bootstrap', '--apply'],
+                                cwd=self.project, capture_output=True, text=True, timeout=60,
                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('installed', json.loads(result.stdout)['status'])

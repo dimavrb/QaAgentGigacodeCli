@@ -16,6 +16,9 @@ from extension_resources import RESOURCE_TREES, check_resources, native_layout
 ROOT_FILES = ('.gitignore', 'VERSION', 'CHANGELOG.md', 'README.md', 'GIGACODE.md', 'AGENTS.md', 'qa-runtime.json', 'LICENSE',
               'gigacode-extension.json', 'GIGACODE_EXTENSION.md',
               '.gigacode/settings.json', '.gigacode/playwright.config.json')
+NATIVE_RUNTIME_FILES = tuple(prefix + 'qa-check-quality/' + name
+                             for prefix in ('.gigacode/skills/', 'skills/')
+                             for name in ('scripts/qa_runtime.py', 'references/runtime.md'))
 TREES = ('.gigacode/agents', '.gigacode/commands', '.gigacode/skills',
          *RESOURCE_TREES, 'docs', 'examples', 'scripts', 'tests', 'qa_agent')
 APPLICATION_FILES = ('qa_agent/__init__.py', 'qa_agent/_compat.py', 'qa_agent/application.py',
@@ -38,6 +41,10 @@ JIRA_SKILL_FILES = tuple(prefix + 'jira-defect-creator/' + name
                                      'references/discovery.md', 'references/profile.md',
                                      'references/operations.md', 'references/dry-run.md',
                                      'references/report-writing.md'))
+JIRA_DELEGATION_FILES = ('scripts/jira_delegation.py', 'docs/JIRA_DELEGATION.md',
+                         *(prefix + 'jira-defect-creator/references/' + name
+                           for prefix in ('.gigacode/skills/', 'skills/')
+                           for name in ('workflow.md', 'delegation.md')))
 SKIP = {'__pycache__', '.DS_Store', '.git', '.idea', '.venv', 'node_modules'}
 
 
@@ -95,6 +102,12 @@ def verify_archive(archive: Path) -> dict:
         if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 27):
             if not all('qa-agent/' + name in names for name in JIRA_SKILL_FILES):
                 raise ValueError('Archive is missing Jira skill resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 28):
+            if not all('qa-agent/' + name in names for name in JIRA_DELEGATION_FILES):
+                raise ValueError('Archive is missing Jira delegation resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 29):
+            if not all('qa-agent/' + name in names for name in NATIVE_RUNTIME_FILES):
+                raise ValueError('Archive is missing native runtime entrypoint')
         if 'qa-agent/gigacode-extension.json' in names:
             extension = json.loads(bundle.read('qa-agent/gigacode-extension.json'))
             if extension.get('name') != 'qa-agent' or extension.get('version') != manifest['version']:
@@ -160,6 +173,10 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
         raise ValueError('Package is missing sbermock skill resources')
     if tuple(map(int, version.split('.'))) >= (2, 3, 27) and not all(name in entries for name in JIRA_SKILL_FILES):
         raise ValueError('Package is missing Jira skill resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 28) and not all(name in entries for name in JIRA_DELEGATION_FILES):
+        raise ValueError('Package is missing Jira delegation resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 29) and not all(name in entries for name in NATIVE_RUNTIME_FILES):
+        raise ValueError('Package is missing native runtime entrypoint')
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

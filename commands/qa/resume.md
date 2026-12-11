@@ -8,8 +8,10 @@ description: Восстановить выбранную QA-задачу по с
 применимые инструкции координатора. Если ID не указан, покажи `/qa:tasks`
 и запроси выбор; не выбирай по дате или единственному результату автоматически.
 
-Используй package_root = <project_root>/.qa-agent/package.
-Выполни `python3 "<package_root>/scripts/qa_tasks.py" --project-root "<project_root>" get --task-id "<task_id>"`.
+package_root получи из активного extension по GIGACODE_EXTENSION.md через
+подтверждённый base directory qa-check-quality и qa_runtime.py info.
+Не подставляй проектную копию для native и не меняй frozen-пути старой задачи.
+Выполни `python3 -B "<package_root>/scripts/qa_tasks.py" --project-root "<project_root>" get --task-id "<task_id>"`.
 Результат — снимок, `resume_ready=false` ожидаем. Для нестандартного старого
 реестра используй явно переданный путь и `manage_task.py ... show`.
 
