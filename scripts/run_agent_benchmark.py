@@ -15,7 +15,7 @@ import agent_trace
 import agent_runtime
 from check_benchmark_review import SUITE, instruction_documents, load_suite, make_template
 from run_test_automation import captured_text, duration_seconds
-from profile_skills import PROFILE_SKILLS
+from profile_skills import PROFILE_SKILLS, candidate_documents
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = {'selection': 'qa-test-plan-writer', 'unknown': 'qa-test-plan-writer',
@@ -112,7 +112,7 @@ def instructions(case_id, self_review, check_quality=True, role=None, profile_sk
     if role == 'qa-impact-analyst':
         paths.append(ROOT / 'docs/IMPACT_ANALYSIS.md')
     if profile_skills and role in PROFILE_SKILLS:
-        paths.append(ROOT / PROFILE_SKILLS[role])
+        paths.extend(ROOT / name for name in candidate_documents(role, (ROOT / 'VERSION').read_text().strip()))
     if check_quality:
         paths.append(ROOT / '.gigacode/skills/qa-check-quality/SKILL.md')
     if self_review:

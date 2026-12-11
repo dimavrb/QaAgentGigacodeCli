@@ -23,6 +23,7 @@ class ExtensionProjectTests(unittest.TestCase):
         for name in ('gigacode-extension.json', 'VERSION', 'GIGACODE_EXTENSION.md',
                      'docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md', 'docs/DEFECT_RETEST.md',
                      'docs/SELF_REFLECTION.md', 'docs/SELF_IMPROVEMENT.md', 'docs/JIRA_DELEGATION.md',
+                     'docs/TEST_DATA_DELEGATION.md',
                      'scripts/qa_project.py', 'scripts/qa_install.py', 'scripts/qa_tasks.py', 'scripts/qa_files.py',
                      'scripts/qa_agent_state.py', 'scripts/qa_project_agents.py',
                      'scripts/extension_resources.py',
@@ -42,6 +43,22 @@ class ExtensionProjectTests(unittest.TestCase):
 
     def snapshot(self, path):
         return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob('*') if p.is_file()}
+
+    def test_test_data_delegation_resources_are_required_before_native_init(self):
+        for names in (('docs/TEST_DATA_DELEGATION.md',),
+                      ('.gigacode/skills/qa-test-data/references/workflow.md',
+                       'skills/qa-test-data/references/workflow.md')):
+            with self.subTest(names=names):
+                original = {name: (self.package / name).read_bytes() for name in names}
+                for name in names:
+                    (self.package / name).unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, 'missing package resource'):
+                        initialize(self.project, self.package)
+                    self.assertFalse((self.project / CONFIG).exists())
+                finally:
+                    for name, body in original.items():
+                        (self.package / name).write_bytes(body)
 
     def test_init_preserves_product_files_and_is_idempotent(self):
         (self.project / 'GIGACODE.md').write_text('Project instructions\n')

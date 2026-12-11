@@ -11,6 +11,7 @@ import zipfile
 
 from package_agent import ROOT_FILES, TREES, SKIP, build_package
 from qa_project import package_info
+from extension_resources import expected_skill_count
 
 ENTRYPOINTS = ('qa_start', 'qa_project', 'qa_project_agents', 'qa_recover')
 
@@ -90,8 +91,7 @@ def unpack(archive, destination):
 
 def validate(root):
     info = package_info(root)
-    version = tuple(map(int, info['package_version'].split('.')))
-    expected_skills = 8 if version >= (2, 3, 26) else 7 if version >= (2, 3, 25) else 6
+    expected_skills = expected_skill_count(info['package_version'])
     if (info['agent_count'] < 14 or info['skill_count'] < expected_skills or
             not {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands'])):
         raise ValueError('candidate is missing required agents, skills or commands')

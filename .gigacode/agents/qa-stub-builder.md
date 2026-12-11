@@ -5,6 +5,11 @@ description: Планирует, создаёт и проверяет REST- и K
 
 `package_root` — активный native extension (доступ через `--include-directories`), совместимая `<project_root>/.qa-agent/package` либо корень исходников. `project_root` — приложение и cwd. Получи оба абсолютных корня и версию от координатора; восстановление — `docs/EXTENSION_RUNTIME.md`. Инструкции/утилиты относятся к пакету, продуктовые файлы/артефакты — к проекту. Пути скриптов разрешай от package_root; выполнение поручай координатору, когда оно запрещено твоими tools или guard-профилем.
 
+Используй единый skill `sbermock-stubs`: порядок работы и профиль подключения —
+в `package_root/skills/sbermock-stubs/SKILL.md`, форматы QA и критерии готовности —
+в `package_root/docs/STUBS.md`. В managed/bare entry и references уже переданы
+снимками; повторное чтение не требуется.
+
 ## Запись результата и допустимые инструменты
 
 Все локальные пути абсолютны: result_path, artifact_base, inputs/artifacts,

@@ -35,12 +35,18 @@ SBERMOCK_FILES = tuple(prefix + 'sbermock-stubs/' + name
                       for prefix in ('.gigacode/skills/', 'skills/')
                       for name in ('SKILL.md', 'agents/openai.yaml', 'references/project-profile.md',
                                    'references/rest.md', 'references/kafka.md', 'references/operations.md'))
+RETIRED_STUB_FILES = tuple(prefix + 'qa-stub-contract/SKILL.md'
+                           for prefix in ('.gigacode/skills/', 'skills/'))
 JIRA_SKILL_FILES = tuple(prefix + 'jira-defect-creator/' + name
                         for prefix in ('.gigacode/skills/', 'skills/')
                         for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/check_payload.py',
                                      'references/discovery.md', 'references/profile.md',
                                      'references/operations.md', 'references/dry-run.md',
                                      'references/report-writing.md'))
+TEST_DATA_DELEGATION_FILES = ('scripts/test_data_delegation.py', 'docs/TEST_DATA_DELEGATION.md',
+                              *(prefix + 'qa-test-data/' + name
+                                for prefix in ('.gigacode/skills/', 'skills/')
+                                for name in ('SKILL.md', 'references/workflow.md')))
 JIRA_DELEGATION_FILES = ('scripts/jira_delegation.py', 'docs/JIRA_DELEGATION.md',
                          *(prefix + 'jira-defect-creator/references/' + name
                            for prefix in ('.gigacode/skills/', 'skills/')
@@ -108,6 +114,12 @@ def verify_archive(archive: Path) -> dict:
         if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 29):
             if not all('qa-agent/' + name in names for name in NATIVE_RUNTIME_FILES):
                 raise ValueError('Archive is missing native runtime entrypoint')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 30):
+            if not all('qa-agent/' + name in names for name in TEST_DATA_DELEGATION_FILES):
+                raise ValueError('Archive is missing test data delegation resources')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 31):
+            if any('qa-agent/' + name in names for name in RETIRED_STUB_FILES):
+                raise ValueError('Archive contains retired qa-stub-contract skill')
         if 'qa-agent/gigacode-extension.json' in names:
             extension = json.loads(bundle.read('qa-agent/gigacode-extension.json'))
             if extension.get('name') != 'qa-agent' or extension.get('version') != manifest['version']:
@@ -177,6 +189,10 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
         raise ValueError('Package is missing Jira delegation resources')
     if tuple(map(int, version.split('.'))) >= (2, 3, 29) and not all(name in entries for name in NATIVE_RUNTIME_FILES):
         raise ValueError('Package is missing native runtime entrypoint')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 30) and not all(name in entries for name in TEST_DATA_DELEGATION_FILES):
+        raise ValueError('Package is missing test data delegation resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 31) and any(name in entries for name in RETIRED_STUB_FILES):
+        raise ValueError('Package contains retired qa-stub-contract skill')
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

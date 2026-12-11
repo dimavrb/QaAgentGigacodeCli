@@ -12,7 +12,7 @@ from pathlib import Path
 
 from qa_files import atomic_text, project_lock, read_bytes
 from qa_agent_state import package_roles, sync_roles
-from extension_resources import check_resources, native_layout
+from extension_resources import check_resources, native_layout, expected_skill_count
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = Path('.qa-agent/project.local.json')
@@ -97,6 +97,13 @@ def package_info(root: Path = ROOT) -> dict:
     if tuple(map(int, version.split('.'))) >= (2, 3, 29):
         from package_agent import NATIVE_RUNTIME_FILES
         required_resources += NATIVE_RUNTIME_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 30):
+        from package_agent import TEST_DATA_DELEGATION_FILES
+        required_resources += TEST_DATA_DELEGATION_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 31):
+        from package_agent import RETIRED_STUB_FILES
+        if any((root / name).exists() for name in RETIRED_STUB_FILES):
+            raise ValueError('Package contains retired qa-stub-contract skill')
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
@@ -271,8 +278,7 @@ def doctor(project: Path, root: Path = ROOT) -> dict:
           else 'Native extension profile has no conflicting project copies'
           if project_agents['status'] == 'native_extension'
           else 'Project roles are synchronized; local adaptations: ' + ', '.join(project_agents['adapted_roles']))
-    version = tuple(map(int, info['package_version'].split('.')))
-    expected_skills = 8 if version >= (2, 3, 26) else 7 if version >= (2, 3, 25) else 6
+    expected_skills = expected_skill_count(info['package_version'])
     check('skills', info['skill_count'] == expected_skills, str(info['skill_count']))
     check('commands', {'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'} <= set(info['commands']), ', '.join(info['commands']))
     config_path = project / CONFIG

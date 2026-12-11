@@ -139,7 +139,9 @@ class NativeDiscoveryTests(unittest.TestCase):
             package = directory / 'unpacked/qa-agent'
             # Model the reported loader: only default directories; ignore path fields.
             self.assertEqual(14, len(list((package / 'agents').glob('*.md'))))
-            self.assertEqual(8, len(list((package / 'skills').glob('*/SKILL.md'))))
+            self.assertEqual(7, len(list((package / 'skills').glob('*/SKILL.md'))))
+            for prefix in ('skills', '.gigacode/skills'):
+                self.assertFalse((package / prefix / 'qa-stub-contract/SKILL.md').exists())
             commands = {p.relative_to(package / 'commands').with_suffix('').as_posix().replace('/', ':')
                         for p in (package / 'commands').rglob('*.md')}
             self.assertEqual({'qa', 'qa:init', 'qa:doctor', 'qa:tasks', 'qa:resume'}, commands)
@@ -150,7 +152,7 @@ class NativeDiscoveryTests(unittest.TestCase):
             (package / 'gigacode-extension.json').write_text(json.dumps(config))
             info = package_info(package)
             self.assertEqual(14, info['agent_count'])
-            self.assertEqual(8, info['skill_count'])
+            self.assertEqual(7, info['skill_count'])
             self.assertEqual(commands, set(info['commands']))
             self.assertEqual(str(package.resolve()), info['package_root'])
             self.assertEqual(manifest['version'], info['package_version'])

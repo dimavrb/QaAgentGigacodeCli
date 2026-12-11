@@ -82,6 +82,7 @@ class ProjectInstallTests(unittest.TestCase):
         for name in ('SKILL.md', 'agents/openai.yaml', 'references/project-profile.md',
                      'references/rest.md', 'references/kafka.md', 'references/operations.md'):
             self.assertTrue((self.project / '.gigacode/skills/sbermock-stubs' / name).is_file())
+        self.assertFalse((self.project / '.gigacode/skills/qa-stub-contract/SKILL.md').exists())
         self.assertFalse((self.project / installer.PACKAGE / 'scripts/qa_extension_mcp.py').exists())
         self.assertFalse(json.loads((self.project / installer.PACKAGE / 'gigacode-extension.json').read_text()).get('mcpServers'))
         before = self.snapshot()
@@ -103,6 +104,39 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertTrue((self.project / '.gigacode/skills/jira-defect-creator/references/new.md').is_file())
         self.assertEqual('Product context', context.read_text())
         self.assertEqual('Historical evidence', evidence.read_text())
+
+    def test_upgrade_removes_retired_managed_skill_and_preserves_history(self):
+        self.release['package_version'] = '2.3.30'
+        self.payload['VERSION'] = b'2.3.30\n'
+        manifest = json.loads(self.payload['gigacode-extension.json'])
+        manifest['version'] = '2.3.30'
+        self.payload['gigacode-extension.json'] = installer.encoded(manifest)
+        for prefix in ('.gigacode/', ''):
+            self.payload[prefix + 'skills/qa-stub-contract/SKILL.md'] = b'Synthetic legacy skill\n'
+        self.install(apply=True)
+        history = self.project / '.qa-agent/artifacts/profile-on/instructions.json'
+        history.parent.mkdir(parents=True)
+        history.write_bytes(b'{"qa-stub-contract":"frozen historical instructions"}\n')
+        for adapted in (True, False):
+            target = self.project / '.gigacode/skills/qa-stub-contract/SKILL.md'
+            target.write_bytes(b'Local adaptation\n' if adapted else b'Synthetic legacy skill\n')
+            self.release = dict(self.info)
+            self.payload = dict(self.files)
+            before = self.snapshot()
+            preview = self.install()
+            self.assertEqual(before, self.snapshot())
+            result = self.install(apply=True)
+            if adapted:
+                self.assertEqual('conflict', result['status'])
+                self.assertIn('.gigacode/skills/qa-stub-contract/SKILL.md', result['conflicts'])
+                self.assertEqual(before, self.snapshot())
+                continue
+            self.assertEqual('preview', preview['status'])
+            self.assertEqual('installed', result['status'])
+            for prefix in ('.gigacode/', '.qa-agent/package/.gigacode/', '.qa-agent/package/'):
+                self.assertFalse((self.project / prefix / 'skills/qa-stub-contract/SKILL.md').exists())
+            self.assertEqual(b'{"qa-stub-contract":"frozen historical instructions"}\n', history.read_bytes())
+            self.assertEqual(7, qa_project.package_info(self.project / installer.PACKAGE)['skill_count'])
 
     def test_project_profile_runtime_entrypoint_uses_verified_portable_package(self):
         self.install(apply=True)

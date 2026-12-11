@@ -1,5 +1,6 @@
 """Synthetic runner/grades test measurement integrity, never model quality."""
 import json
+import copy
 import shutil
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from compare_profile_skills import compare
-from profile_skills import PROFILE_SKILLS
+from profile_skills import PROFILE_SKILLS, candidate_documents
 from run_agent_benchmark import NEEDED_FLAGS, instructions, run_benchmark, sha
 from benchmark_grading import make_pack, accept_review
 
@@ -118,6 +119,63 @@ else: print(json.dumps({'response': 'Synthetic captured output, not a model answ
             self.assertFalse(set(PROFILE_SKILLS.values()) & set(off))
         _, other = instructions('empty', True, role='qa-autotest-reviewer', profile_skills=True)
         self.assertFalse(set(PROFILE_SKILLS.values()) & set(other))
+
+    def test_stub_candidate_includes_references_without_read_tools(self):
+        version = (ROOT / 'VERSION').read_text().strip()
+        bundle = set(candidate_documents('qa-stub-builder', version))
+        _, snapshots = instructions('custom', True, role='qa-stub-builder', profile_skills=True)
+        self.assertEqual(5, len(bundle))
+        for name in bundle:
+            self.assertEqual((ROOT / name).read_text(), snapshots[name])
+        _, baseline = instructions('custom', True, role='qa-stub-builder')
+        self.assertFalse(bundle & baseline.keys())
+        self.assertIn('docs/STUBS.md', baseline)
+        _, other = instructions('empty', True, role='qa-autotest-reviewer', profile_skills=True)
+        self.assertFalse(bundle & other.keys())
+        self.assertFalse(any('qa-stub-contract/' in name for name in snapshots))
+
+    def test_historical_comparison_uses_frozen_paths_without_rewriting_files(self):
+        from compare_profile_skills import load_run
+        before = {p: p.read_bytes() for arm in ('baseline', 'candidate')
+                  for p in (self.root / arm).rglob('*') if p.is_file()}
+        for version in ('2.3.29', '2.3.30'):
+            with self.subTest(version=version):
+                runs = []
+                for arm in ('baseline', 'candidate'):
+                    directory, run, suite, records = copy.deepcopy(load_run(self.root / arm))
+                    run['agent_version'] = version
+                    for (_, cid), record in records.items():
+                        if arm != 'candidate' or cid == 'empty':
+                            continue
+                        role = next(c['agent'] for c in suite['cases'] if c['case_id'] == cid)
+                        snapshots = record['snapshots']
+                        body = '\n\n'.join(f'Источник инструкций: {name}\n{text}'
+                                           for name, text in snapshots.items())
+                        override = record['system'][len(body):]
+                        for name in candidate_documents(role, (ROOT / 'VERSION').read_text().strip()):
+                            snapshots.pop(name)
+                        for name in candidate_documents(role, version):
+                            snapshots[name] = 'Synthetic frozen historical instruction: ' + name
+                        record['system'] = '\n\n'.join(f'Источник инструкций: {name}\n{text}'
+                                                       for name, text in snapshots.items()) + override
+                    runs.append((directory, run, suite, records))
+                with patch('compare_profile_skills.load_run', side_effect=runs):
+                    report = self.report()
+                old = '.gigacode/skills/qa-stub-contract/SKILL.md'
+                self.assertEqual(old, report['roles']['qa-stub-builder']['skill'])
+                self.assertIn(old, report['candidate_hashes'])
+                self.assertFalse(any('sbermock-stubs/' in name for name in report['candidate_hashes']))
+                workflow = '.gigacode/skills/qa-test-data/references/workflow.md'
+                self.assertEqual(version == '2.3.30', workflow in report['candidate_hashes'])
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_different_package_versions_cannot_be_compared(self):
+        from compare_profile_skills import load_run
+        runs = [load_run(self.root / arm) for arm in ('baseline', 'candidate')]
+        runs[1][1]['agent_version'] = '2.3.30'
+        with patch('compare_profile_skills.load_run', side_effect=runs):
+            with self.assertRaisesRegex(ValueError, 'agent_version'):
+                self.report()
 
     def test_unchecked_keeps_all_criteria_and_pending(self):
         self.grade('candidate', 'data-composition', 'distinguish', 'not_checked')

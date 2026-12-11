@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from check_benchmark_review import load_suite, validate_review
-from profile_skills import PROFILE_SKILLS
+from profile_skills import candidate_documents, profile_skills_for_version
 from run_agent_benchmark import ROLES, sha, terminal_response, usage_tokens
 
 
@@ -113,10 +113,11 @@ def compare(baseline, candidate, calibration_path=None, session_id=None):
     ad, a, suite, ar = load_run(baseline)
     bd, b, _, br = load_run(candidate)
     comparable(a, b)
+    skills = profile_skills_for_version(a['agent_version'])
     roles_in_suite = {c.get('agent') or ROLES.get(c['case_id']) for c in suite['cases']}
-    if not roles_in_suite.intersection(PROFILE_SKILLS):
+    if not roles_in_suite.intersection(skills):
         raise ValueError('Suite has no tasks for profile skills')
-    if not roles_in_suite.difference(PROFILE_SKILLS):
+    if not roles_in_suite.difference(skills):
         raise ValueError('Suite needs holdout tasks from other roles')
     report = dict(schema_version=1, baseline=str(ad), candidate=str(bd), suite_sha256=a['suite_sha256'],
                   measurement_kind=a['measurement_kind'], repeats=a['repeats'],
@@ -139,11 +140,13 @@ def compare(baseline, candidate, calibration_path=None, session_id=None):
         case = next(c for c in suite['cases'] if c['case_id'] == cid)
         role = case.get('agent') or ROLES.get(cid) or 'qa-coordinator'
         left, right = ar[key], br[key]
-        expected_added = {PROFILE_SKILLS[role]} if role in PROFILE_SKILLS else set()
+        expected_added = set(candidate_documents(role, a['agent_version']))
+        candidate_paths = {name for target in skills
+                           for name in candidate_documents(target, a['agent_version'])}
         ls, rs = left['snapshots'], right['snapshots']
         if (set(rs) - set(ls) != expected_added or set(ls) - set(rs)
                 or any(ls[name] != rs[name] for name in ls)
-                or any(name in ls for name in PROFILE_SKILLS.values())):
+                or candidate_paths & ls.keys()):
             raise ValueError(f'{cid}: A/B must change only the routed candidate skill')
         left_body = '\n\n'.join(f'Источник инструкций: {name}\n{text}' for name, text in ls.items())
         right_body = '\n\n'.join(f'Источник инструкций: {name}\n{text}' for name, text in rs.items())
@@ -175,7 +178,7 @@ def compare(baseline, candidate, calibration_path=None, session_id=None):
     report['candidate_hashes'] = {name: next(iter(hashes)) for name, hashes in candidate_hashes.items()}
     report['model_reviewed'] = next(iter(models), None)
     holdout_regression = any(row['baseline'] == 'pass' and row['candidate'] == 'fail'
-                             for role, rows in by_role.items() if role not in PROFILE_SKILLS for row in rows)
+                             for role, rows in by_role.items() if role not in skills for row in rows)
     for role, rows in by_role.items():
         counts = {arm: dict(Counter(row[arm] for row in rows)) for arm in ('baseline', 'candidate')}
         gains = [row for row in rows if row['baseline'] == 'fail' and row['candidate'] == 'pass']
@@ -187,10 +190,10 @@ def compare(baseline, candidate, calibration_path=None, session_id=None):
         weak_points = [dict(case_id=cid, check_id=check_id, failed_trials=len(items),
                            expectation=items[0]['expectation'], evidence=items)
                        for (cid, check_id), items in sorted(failures.items(), key=lambda item: -len(item[1]))]
-        decision = 'holdout' if role not in PROFILE_SKILLS else 'no_demonstrated_gain'
+        decision = 'holdout' if role not in skills else 'no_demonstrated_gain'
         other_role_regression = any(r['baseline'] == 'pass' and r['candidate'] == 'fail'
                                     for other, other_rows in by_role.items() if other != role for r in other_rows)
-        if role in PROFILE_SKILLS:
+        if role in skills:
             if incomplete or a['repeats'] < 2:
                 decision = 'pending_measurement'
             elif regressions or other_role_regression or any(row['candidate'] != 'pass' for row in rows):
@@ -210,7 +213,7 @@ def compare(baseline, candidate, calibration_path=None, session_id=None):
             if known and len(known) == len(pairs):
                 for arm, idx in (('baseline', 0), ('candidate', 1)):
                     cost[metric][arm + '_mean'] = sum(p[idx]['row'][metric] for p in known) / len(known)
-        report['roles'][role] = dict(skill=PROFILE_SKILLS.get(role), decision=decision, counts=counts,
+        report['roles'][role] = dict(skill=skills.get(role), decision=decision, counts=counts,
                                     improvements=gains, regressions=regressions, other_role_regression=other_role_regression,
                                     weak_points=weak_points, paired_cost=cost)
     report['status'] = ('pending_measurement' if incomplete else

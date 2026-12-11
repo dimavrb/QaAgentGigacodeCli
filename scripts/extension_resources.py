@@ -14,6 +14,12 @@ def native_layout(version: str) -> bool:
     return tuple(map(int, version.split('.'))) >= (2, 3, 12)
 
 
+def expected_skill_count(version: str) -> int:
+    release = tuple(map(int, version.split('.')))
+    return (7 if release >= (2, 3, 31) else 8 if release >= (2, 3, 26)
+            else 7 if release >= (2, 3, 25) else 6)
+
+
 def tree_files(root: Path, relative: Path, *, missing=False) -> dict[Path, bytes]:
     directory = root / relative
     for part in (relative, *relative.parents):

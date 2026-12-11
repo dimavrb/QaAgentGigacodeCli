@@ -108,6 +108,10 @@ def profile(assignment, step):
         add('docs/ENVIRONMENT_READINESS.md')
     if role == 'qa-test-data-builder' or assignment.get('review_target', {}).get('scope') == 'data':
         add('docs/DATA_READINESS.md')
+    if role == 'qa-test-data-builder':
+        from test_data_delegation import INSTRUCTIONS
+        for path in INSTRUCTIONS:
+            add(path)
     if assignment.get('plan_partition'):
         add('docs/TEST_PLAN_PARTITION.md')
     if case_context:
@@ -151,6 +155,10 @@ def profile(assignment, step):
         raise ValueError('test_data_sections requires a test-data role')
     if role == 'qa-stub-builder' or assignment.get('review_target', {}).get('scope') == 'stubs':
         add('docs/STUBS.md')
+    if role == 'qa-stub-builder':
+        from profile_skills import candidate_documents
+        for path in candidate_documents(role, (ROOT / 'VERSION').read_text().strip()):
+            add(path)
     if role == 'qa-impact-analyst':
         add('docs/IMPACT_ANALYSIS.md'); add('docs/QA_IMPROVEMENTS.md')
     if assignment.get('improvement_plan'): add('docs/QA_IMPROVEMENTS.md')
