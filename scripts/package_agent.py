@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 
 from extension_resources import RESOURCE_TREES, check_resources, native_layout
+from agent_tools import validate_documents
 
 ROOT_FILES = ('.gitignore', 'VERSION', 'CHANGELOG.md', 'README.md', 'GIGACODE.md', 'AGENTS.md', 'qa-runtime.json', 'LICENSE',
               'gigacode-extension.json', 'GIGACODE_EXTENSION.md',
@@ -41,6 +42,8 @@ BROWSER_SETUP_FILES = ('scripts/browser_project_profile.py',
                         *(prefix + 'qa-browser-repro/' + name
                           for prefix in ('.gigacode/skills/', 'skills/')
                           for name in ('SKILL.md', 'references/project-profile.md')))
+AGENT_TOOLS_FILES = ('scripts/agent_tools.py', 'docs/AGENT_TOOLS.md',
+                      'examples/agent-tools/profile.json', 'examples/agent-tools/registry.json')
 JIRA_SKILL_FILES = tuple(prefix + 'jira-defect-creator/' + name
                         for prefix in ('.gigacode/skills/', 'skills/')
                         for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/check_payload.py',
@@ -140,6 +143,12 @@ def verify_archive(archive: Path) -> dict:
                           if item['path'].startswith(native_prefix)}
                 if not native or native != source:
                     raise ValueError(f'Native extension resources differ from .gigacode sources: {tree}')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 33):
+            if not all('qa-agent/' + name in names for name in AGENT_TOOLS_FILES):
+                raise ValueError('Archive is missing agent tools policy resources')
+            validate_documents({item['path']: bundle.read('qa-agent/' + item['path']).decode('utf-8')
+                                for item in manifest['files']
+                                if item['path'].startswith(('.gigacode/agents/', 'agents/'))})
         return manifest
 
 
@@ -202,6 +211,11 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
         raise ValueError('Package contains retired qa-stub-contract skill')
     if tuple(map(int, version.split('.'))) >= (2, 3, 32) and not all(name in entries for name in BROWSER_SETUP_FILES):
         raise ValueError('Package is missing browser setup resources')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 33):
+        if not all(name in entries for name in AGENT_TOOLS_FILES):
+            raise ValueError('Package is missing agent tools policy resources')
+        validate_documents({name: data.decode('utf-8') for name, data in entries.items()
+                            if name.startswith(('.gigacode/agents/', 'agents/'))})
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

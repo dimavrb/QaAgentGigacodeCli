@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "source": "Synthetic example; not a captured live registry",
+  "project_root": "/ABS/application",
+  "environment_id": "qa",
+  "runtime": {
+    "backend": "gigacode",
+    "cli_version": "synthetic-example-not-live",
+    "executable_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "tools": [
+    {
+      "name": "mcp__test_browser__browser_navigate",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "server": "test_browser"
+    },
+    {
+      "name": "mcp__test_browser__browser_snapshot",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "server": "test_browser"
+    },
+    {
+      "name": "mcp__test_browser__browser_close",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "server": "test_browser"
+    }
+  ]
+}

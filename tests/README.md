@@ -142,3 +142,5 @@ scripts/measure_benchmark_dispersion.py. Их ядро review_cycle/calibration 
 в check_quality и benchmark_evidence; разбор аргументов/вывод самих этих оболочек
 ещё не подтверждён самостоятельным CLI-тестом. Это отдельный узкий пробел,
 а не утверждение об отсутствии тестов базового механизма.
+
+Tools ролей: test_agent_tools_allowlist проверяет все frontmatter, привязку к реестру/цели/runtime, браузерный cleanup, отрицательные вызовы шлюза и отказ согласованного нового архива с ошибочным tools. Синтетические проверки не подтверждают семантику allowlist живого GIGACODE.

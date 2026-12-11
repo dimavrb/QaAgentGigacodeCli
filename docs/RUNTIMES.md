@@ -87,3 +87,11 @@
 Для gateway проверьте, что доступны только назначенные scoped tools, работают
 отмена и readback неопределённой записи. Зафиксируйте версию CLI и реальные tools.
 До этого живой runtime и внешние интеграции остаются непроверенными.
+
+## Tools ролей и MCP-профиль проекта
+
+[AGENT_TOOLS.md](AGENT_TOOLS.md) различает переносимые frontmatter-allowlists,
+проверяемый проектный снимок MCP и реальные ограничения исполнения. В native
+клиенте tools/bridges должны пройти адресный preflight; в managed/bare остаются
+DENIED, --allowed-tools и scoped gateway. Проверка структуры или render роли
+не меняет permissions, установленную копию и не доказывает блокировку вызова.

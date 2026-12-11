@@ -44,3 +44,18 @@ async (page) => {
 Артефакты браузера исключены из Git. Credentials не сохраняются в настройках проекта. Если нужен storage state, используй локальный файл вне Git и опиши восстановление сессии без секретов в отчёте.
 
 Источники параметров: [Playwright MCP](https://github.com/microsoft/playwright-mcp) и [MCP GIGACODE CLI](https://gitverse.ru/docs/ai/ai-assistant-gigacode/gigacode-cli/mcp). Схемы установленного сервера имеют приоритет над примерами документации.
+
+## Allowlist роли
+
+Точный префикс MCP берётся из реестра текущего клиента, не из имени в этом
+документе. См. [AGENT_TOOLS.md](AGENT_TOOLS.md). Кандидаты по фактической схеме:
+browser_navigate/click/fill_form — действия, browser_snapshot/find — наблюдение,
+browser_console_messages/network_requests/network_request — диагностика,
+browser_close либо подтверждённое закрытие контекста через поддерживаемый код —
+cleanup. Выбирай минимальный исполнимый набор; операция observe и действующее
+закрытие нужны на том же сервере. Само имя browser_close не доказывает закрытие.
+
+Квалифицированные имена в examples/agent-tools относятся к синтетическому
+реестру. Они не подключают сервер и не являются готовым профилем клиента.
+Зонд должен проверять и разрешённые вызовы, и отказ незаявленного tool, в том
+числе через discovery/call bridge. Не назначай основной сессии чужой leased-сервер.

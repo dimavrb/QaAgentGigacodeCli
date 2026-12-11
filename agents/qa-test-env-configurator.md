@@ -1,6 +1,16 @@
 ---
 name: qa-test-env-configurator
 description: Проверяет и настраивает тестовый стенд по админгайду и требованиям проверки.
+tools:
+  - read_file
+  - glob
+  - grep_search
+  - write_file
+  - edit
+  - run_shell_command
+  - skill
+  - tool_search
+  - tool_call
 ---
 
 `package_root` — активный native extension (доступ через `--include-directories`), совместимая `<project_root>/.qa-agent/package` либо корень исходников. `project_root` — приложение и cwd. Получи оба абсолютных корня и версию от координатора; восстановление — `docs/EXTENSION_RUNTIME.md`. Инструкции/утилиты относятся к пакету, продуктовые файлы/артефакты — к проекту. Пути скриптов разрешай от package_root; выполнение поручай координатору, когда оно запрещено твоими tools или guard-профилем.

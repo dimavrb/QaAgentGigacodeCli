@@ -35,11 +35,16 @@ class CLIConfigurationTests(unittest.TestCase):
                                  'glob', 'grep_search', 'tool_search', 'tool_call'} <= set(tools))
                 self.assertFalse(any(tool.startswith('mcp__') or 'browser' in tool for tool in tools))
 
-    def test_infrastructure_roles_keep_inherited_tool_access(self):
+    def test_infrastructure_roles_use_explicit_portable_tools(self):
         for role in ['qa-feature-tester', 'qa-defect-investigator', 'qa-test-env-configurator',
                      'qa-test-data-builder', 'qa-stub-builder', 'qa-jira-defect-creator']:
             with self.subTest(role=role):
-                self.assertIsNone(role_tools(role))
+                tools = role_tools(role)
+                self.assertIsNotNone(tools)
+                self.assertEqual({'read_file', 'glob', 'grep_search', 'write_file', 'edit',
+                                  'run_shell_command', 'skill', 'tool_search', 'tool_call'}, set(tools))
+                self.assertEqual(len(tools), len(set(tools)))
+                self.assertFalse(any(tool.startswith('mcp__') for tool in tools))
 
     def test_portable_settings_only_ship_the_documented_mcp_configuration(self):
         settings = json.loads((ROOT / '.gigacode/settings.json').read_text())

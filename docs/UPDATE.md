@@ -1,4 +1,4 @@
-# Обновление QA-пакета 2.3.32
+# Обновление QA-пакета 2.3.33
 
 Native extension обновляется **между сессиями**, штатным менеджером GIGACODE.
 /qa:init только настраивает проект. Обычный запуск gigacode и slash-команды
@@ -58,4 +58,4 @@ Native extension обновляется **между сессиями**, шта�
 
 Для прежних проектных установок сохраняется qa-start/qa_install.py по
 [PROJECT_INSTALLATION.md](PROJECT_INSTALLATION.md). Старый механизм автообновления
-описан в AUTO_UPDATE.md и не требуется для native. Переход — UPGRADE_2.3.32.md.
+описан в AUTO_UPDATE.md и не требуется для native. Переход — UPGRADE_2.3.33.md.

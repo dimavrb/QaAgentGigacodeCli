@@ -107,9 +107,15 @@ def package_info(root: Path = ROOT) -> dict:
     if tuple(map(int, version.split('.'))) >= (2, 3, 32):
         from package_agent import BROWSER_SETUP_FILES
         required_resources += BROWSER_SETUP_FILES
+    if tuple(map(int, version.split('.'))) >= (2, 3, 33):
+        from package_agent import AGENT_TOOLS_FILES
+        required_resources += AGENT_TOOLS_FILES
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 33):
+        from agent_tools import check_package
+        check_package(root)
     return {'package_name': 'qa-agent', 'package_version': version, 'package_root': str(root),
             'coordinator': str(root / 'docs/COORDINATOR.md'),
             'project_tool': str(root / 'scripts/qa_project.py'),

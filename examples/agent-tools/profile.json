@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "project_root": "/ABS/application",
+  "environment_id": "qa",
+  "runtime": {
+    "backend": "gigacode",
+    "cli_version": "synthetic-example-not-live",
+    "executable_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "registry_sha256": "aa5dcba2ab4e600a96381d25c5de52685d2decd516d2f0913933e4bc90a583c6",
+  "roles": {
+    "qa-feature-tester": [
+      {
+        "name": "mcp__test_browser__browser_navigate",
+        "operation": "browser.interact"
+      },
+      {
+        "name": "mcp__test_browser__browser_snapshot",
+        "operation": "browser.observe"
+      },
+      {
+        "name": "mcp__test_browser__browser_close",
+        "operation": "browser.close"
+      }
+    ]
+  }
+}

@@ -24,6 +24,7 @@ class ExtensionProjectTests(unittest.TestCase):
                      'docs/COORDINATOR.md', 'docs/EXTENSION_RUNTIME.md', 'docs/DEFECT_RETEST.md',
                      'docs/SELF_REFLECTION.md', 'docs/SELF_IMPROVEMENT.md', 'docs/JIRA_DELEGATION.md',
                      'docs/TEST_DATA_DELEGATION.md',
+                     'docs/AGENT_TOOLS.md', 'examples/agent-tools/profile.json', 'examples/agent-tools/registry.json',
                      'scripts/qa_project.py', 'scripts/qa_install.py', 'scripts/qa_tasks.py', 'scripts/qa_files.py',
                      'scripts/qa_agent_state.py', 'scripts/qa_project_agents.py',
                      'scripts/extension_resources.py',
