@@ -175,8 +175,12 @@ def profile(assignment, step):
         from jira_delegation import INSTRUCTIONS
         for path in INSTRUCTIONS:
             add(path)
-    if assignment.get('browser_pool_path') or assignment.get('test_type') == 'ui':
+    if (assignment.get('browser_pool_path') or assignment.get('test_type') == 'ui'
+            or any(path in extra for path in ('.gigacode/skills/qa-browser-repro/SKILL.md',
+                                              'skills/qa-browser-repro/SKILL.md'))):
         add('.gigacode/skills/qa-browser-repro/SKILL.md'); add('docs/BROWSER_PROFILES.md')
+        from browser_project_profile import REFERENCE
+        add(REFERENCE)
     for path in extra:
         # Preserve declared extras; apply existing compact policy for known protocol documents.
         if path == 'docs/REVIEW_EXECUTION.md':

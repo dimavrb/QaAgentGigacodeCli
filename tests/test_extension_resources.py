@@ -103,6 +103,7 @@ class NativeDiscoveryTests(unittest.TestCase):
                 'jira_workflow_missing': ('jira-defect-creator', 'references/workflow.md', 'Jira delegation resources'),
                 'jira_delegation_missing': ('jira-defect-creator', 'references/delegation.md', 'Jira delegation resources'),
                 'native_runtime_missing': ('qa-check-quality', 'scripts/qa_runtime.py', 'native runtime entrypoint'),
+                'browser_setup_missing': ('qa-browser-repro', 'references/project-profile.md', 'browser setup resources'),
             }
             for mode in ('missing', 'changed', *missing_skills):
                 with self.subTest(mode=mode):

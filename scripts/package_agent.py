@@ -37,6 +37,10 @@ SBERMOCK_FILES = tuple(prefix + 'sbermock-stubs/' + name
                                    'references/rest.md', 'references/kafka.md', 'references/operations.md'))
 RETIRED_STUB_FILES = tuple(prefix + 'qa-stub-contract/SKILL.md'
                            for prefix in ('.gigacode/skills/', 'skills/'))
+BROWSER_SETUP_FILES = ('scripts/browser_project_profile.py',
+                        *(prefix + 'qa-browser-repro/' + name
+                          for prefix in ('.gigacode/skills/', 'skills/')
+                          for name in ('SKILL.md', 'references/project-profile.md')))
 JIRA_SKILL_FILES = tuple(prefix + 'jira-defect-creator/' + name
                         for prefix in ('.gigacode/skills/', 'skills/')
                         for name in ('SKILL.md', 'agents/openai.yaml', 'scripts/check_payload.py',
@@ -120,6 +124,9 @@ def verify_archive(archive: Path) -> dict:
         if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 31):
             if any('qa-agent/' + name in names for name in RETIRED_STUB_FILES):
                 raise ValueError('Archive contains retired qa-stub-contract skill')
+        if tuple(map(int, manifest['version'].split('.'))) >= (2, 3, 32):
+            if not all('qa-agent/' + name in names for name in BROWSER_SETUP_FILES):
+                raise ValueError('Archive is missing browser setup resources')
         if 'qa-agent/gigacode-extension.json' in names:
             extension = json.loads(bundle.read('qa-agent/gigacode-extension.json'))
             if extension.get('name') != 'qa-agent' or extension.get('version') != manifest['version']:
@@ -193,6 +200,8 @@ def build_package(root: Path, output: Path, packaged_on: str) -> Path:
         raise ValueError('Package is missing test data delegation resources')
     if tuple(map(int, version.split('.'))) >= (2, 3, 31) and any(name in entries for name in RETIRED_STUB_FILES):
         raise ValueError('Package contains retired qa-stub-contract skill')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 32) and not all(name in entries for name in BROWSER_SETUP_FILES):
+        raise ValueError('Package is missing browser setup resources')
     if extension.get('name') != 'qa-agent' or extension.get('version') != version:
         raise ValueError('Extension version differs from VERSION')
     settings = json.loads(entries['.gigacode/settings.json'])

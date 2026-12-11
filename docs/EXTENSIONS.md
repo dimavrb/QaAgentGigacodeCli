@@ -1,6 +1,6 @@
 # Native extension GIGACODE
 
-Основная установка QA-пакета 2.3.31 — [INSTALL.md](INSTALL.md).
+Основная установка QA-пакета 2.3.32 — [INSTALL.md](INSTALL.md).
 Расширение содержит 14 ролей, 7 skills, пять команд (/qa, /qa:init, /qa:doctor,
 /qa:tasks, /qa:resume), Python-утилиты и общие контракты без QA MCP-сервера.
 

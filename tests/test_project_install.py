@@ -83,6 +83,8 @@ class ProjectInstallTests(unittest.TestCase):
                      'references/rest.md', 'references/kafka.md', 'references/operations.md'):
             self.assertTrue((self.project / '.gigacode/skills/sbermock-stubs' / name).is_file())
         self.assertFalse((self.project / '.gigacode/skills/qa-stub-contract/SKILL.md').exists())
+        self.assertTrue((self.project / '.gigacode/skills/qa-browser-repro/references/project-profile.md').is_file())
+        self.assertTrue((self.project / installer.PACKAGE / 'scripts/browser_project_profile.py').is_file())
         self.assertFalse((self.project / installer.PACKAGE / 'scripts/qa_extension_mcp.py').exists())
         self.assertFalse(json.loads((self.project / installer.PACKAGE / 'gigacode-extension.json').read_text()).get('mcpServers'))
         before = self.snapshot()

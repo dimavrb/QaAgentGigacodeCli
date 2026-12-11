@@ -60,6 +60,22 @@ class ExtensionProjectTests(unittest.TestCase):
                     for name, body in original.items():
                         (self.package / name).write_bytes(body)
 
+    def test_browser_setup_resources_are_required_before_native_init(self):
+        for names in (('scripts/browser_project_profile.py',),
+                      ('.gigacode/skills/qa-browser-repro/references/project-profile.md',
+                       'skills/qa-browser-repro/references/project-profile.md')):
+            with self.subTest(names=names):
+                original = {name: (self.package / name).read_bytes() for name in names}
+                for name in names:
+                    (self.package / name).unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, 'missing package resource'):
+                        initialize(self.project, self.package)
+                    self.assertFalse((self.project / CONFIG).exists())
+                finally:
+                    for name, body in original.items():
+                        (self.package / name).write_bytes(body)
+
     def test_init_preserves_product_files_and_is_idempotent(self):
         (self.project / 'GIGACODE.md').write_text('Project instructions\n')
         (self.project / '.gitignore').write_text('/node_modules/')

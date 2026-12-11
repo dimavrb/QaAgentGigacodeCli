@@ -104,6 +104,9 @@ def package_info(root: Path = ROOT) -> dict:
         from package_agent import RETIRED_STUB_FILES
         if any((root / name).exists() for name in RETIRED_STUB_FILES):
             raise ValueError('Package contains retired qa-stub-contract skill')
+    if tuple(map(int, version.split('.'))) >= (2, 3, 32):
+        from package_agent import BROWSER_SETUP_FILES
+        required_resources += BROWSER_SETUP_FILES
     for relative in required_resources:
         if (root / relative).is_symlink() or not (root / relative).is_file():
             raise ValueError(f'missing package resource: {relative}')
